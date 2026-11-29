@@ -1,14 +1,14 @@
 {
-  "id": "72604ba16592281af29b7738b4f010704b255f965ef324afa748c14679e9f25a",
-  "version": "0.14.0-dev.107",
+  "id": "1bdc016cf7f360de1e5d09a68cc0ecaf56f79cc4d5ef57606c94c70504d016d0",
+  "version": "0.14.0-dev.108",
   "channel": "dev",
-  "sourceCommit": "390012197a45a857c6a8b01e12c7e501c3e02693",
-  "sourceTimestamp": 1795954112,
+  "sourceCommit": "8de4aa29e142b0fe20679dd422205ed7472d7f6c",
+  "sourceTimestamp": 1795955462,
   "protocol": 2,
   "releaseNotes": {
     "title": "本次更新",
     "items": [
-      "固定队伍改为角色级互斥：同账号的不同角色可以分别编入不同固定队伍，但同一支固定队伍内同账号只能有一个角色；同一角色仍不能同时属于多支固定队伍，临时队伍不检查账号占用。自定义队伍编辑会即时提示队内同账号冲突。"
+      "自定义队伍改为按队伍校验账号互斥：同一支队伍（固定或临时）内同账号只能有一个角色；固定队伍之间角色互斥，同账号其他角色可编入其他固定队伍；临时队伍之间可共用角色与账号。自定义队伍编辑会即时提示队内同账号冲突。"
     ]
   },
   "files": [
@@ -189,8 +189,8 @@
     },
     {
       "name": "daily.js",
-      "bytes": 60309,
-      "sha256": "1193a8e5a3b4889a2522a2d9dff2e475431066491c1132162ea457484a1f2e40"
+      "bytes": 60236,
+      "sha256": "3b35e9bdd95a93033cad291007ad684d006dfa1db7cd007882e9b30b0d572de1"
     },
     {
       "name": "execution.js",
@@ -214,13 +214,13 @@
     },
     {
       "name": "app.js",
-      "bytes": 862927,
-      "sha256": "36ba0250f2f8bb7d36a767510aab6b7f3907be29d4376cacc68b3d2027a92ae9"
+      "bytes": 862807,
+      "sha256": "bc36ac9488a878e6437ab9d4ec1d004ca91a35cb5f74402a1b625708808b52ff"
     },
     {
       "name": "version.js",
-      "bytes": 623,
-      "sha256": "98c8d23292d923b35e754e59de3829cd893197f29565541127dc2f67967d7620"
+      "bytes": 626,
+      "sha256": "0e78e4ddda8490a583acf3d660dc6fcc69e79a64b9e663e763c8e9b2b2aa0a9c"
     }
   ]
 }
