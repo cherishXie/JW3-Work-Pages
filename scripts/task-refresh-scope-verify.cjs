@@ -51,7 +51,7 @@ for(const [period,resetDays,planned,expected]of [
 console.log('PASS displayed CD deadline equals daily/weekly/multiple-reset eligibility boundary, including before-reset starts');
 
 // Fixed membership reserves roles only; another role of the same account may join another fixed team,
-// but one fixed team holds at most one role per account across all its teams.
+// but any team (fixed or temporary) holds at most one role per account across all its teams.
 {const teams=M.blank();teams.accounts=[{id:'a0',enabled:true},{id:'a1',enabled:true}];teams.roles=[{id:'r0',accountId:'a0',enabled:true},{id:'r1',accountId:'a1',enabled:true}];const save=input=>D.saveTeamTemplate(teams,{name:'测试队伍',raidSize:5,batches:[['r0']],...input});
  const fixed=save({});assert.equal(fixed.teamKind,'fixed');delete fixed.teamKind;
  const sibling={...teams.roles[0],id:'sibling'};teams.roles.push(sibling);
@@ -62,8 +62,11 @@ console.log('PASS displayed CD deadline equals daily/weekly/multiple-reset eligi
  assert.throws(()=>save({name:'队内同账号跨分队',raidSize:10,batches:[['r0'],['sibling']]}),/同账号/);
  assert.throws(()=>save({name:'队内同账号同分队',raidSize:10,batches:[['r0','sibling']]}),/同账号/);
  assert.throws(()=>save({name:'跨队重复角色',raidSize:10,batches:[['sibling']]}),/已属于固定队伍/);
- const temporary=save({name:'临时队伍',teamKind:'temporary',batches:[['r0','sibling']]});assert.equal(temporary.teamKind,'temporary');
- assert.throws(()=>save({id:temporary.id,teamKind:'fixed'}),/已属于固定队伍|同账号/);assert.equal(temporary.teamKind,'temporary');
+ const temporary=save({name:'临时队伍',teamKind:'temporary',batches:[['r0']]});assert.equal(temporary.teamKind,'temporary');
+ save({name:'临时复用',teamKind:'temporary',batches:[['r0','r1']]});
+ assert.throws(()=>save({name:'临时同账号',teamKind:'temporary',batches:[['r0','sibling']]}),/同账号/);
+ assert.throws(()=>save({name:'临时同账号分队',teamKind:'temporary',batches:[['r0'],['sibling']]}),/同账号/);
+ assert.throws(()=>save({id:temporary.id,teamKind:'fixed'}),/已属于固定队伍/);assert.equal(temporary.teamKind,'temporary');
  save({id:fixed.id,name:'重命名'});assert.equal(fixed.name,'重命名');
  fixed.deletedAt='2026-11-14T00:00:00Z';sharedAccount.deletedAt='2026-11-14T00:00:00Z';save({batches:[['sibling']]});
  assert.throws(()=>save({teamKind:'other'}),/请选择/);
@@ -71,6 +74,6 @@ console.log('PASS displayed CD deadline equals daily/weekly/multiple-reset eligi
  assert.throws(()=>save({teamKind:'temporary',batches:[['missing']]}),/未创建/);
  assert.equal(JSON.parse(JSON.stringify(teams)).notes.find(n=>n.id===temporary.id).teamKind,'temporary');
 }
-// The same account may split its roles across different fixed teams; only the shared role is blocked.
-{const teams=M.blank();teams.accounts=[{id:'a0',enabled:true}];teams.roles=[{id:'x',accountId:'a0',enabled:true},{id:'y',accountId:'a0',enabled:true}];assert.throws(()=>D.saveTeamTemplate(teams,{name:'同账号分队',teamKind:'fixed',raidSize:10,batches:[['x'],['y']]}),/同账号/);D.saveTeamTemplate(teams,{name:'固定甲',teamKind:'fixed',raidSize:10,batches:[['x']]});D.saveTeamTemplate(teams,{name:'固定乙',teamKind:'fixed',raidSize:10,batches:[['y']]});D.saveTeamTemplate(teams,{name:'临时同队',teamKind:'temporary',raidSize:10,batches:[['x','y']]});}
-console.log('PASS fixed/temporary team templates: fixed teams reserve roles only (same-account roles may join other fixed teams, one role per account inside a fixed team), legacy defaults, temporary sharing, atomic rejection, deleted teams and persistence');
+// The same account may split its roles across different fixed teams; temporary teams may share roles and accounts.
+{const teams=M.blank();teams.accounts=[{id:'a0',enabled:true}];teams.roles=[{id:'x',accountId:'a0',enabled:true},{id:'y',accountId:'a0',enabled:true}];assert.throws(()=>D.saveTeamTemplate(teams,{name:'同账号分队',teamKind:'fixed',raidSize:10,batches:[['x'],['y']]}),/同账号/);assert.throws(()=>D.saveTeamTemplate(teams,{name:'临时同队',teamKind:'temporary',raidSize:10,batches:[['x','y']]}),/同账号/);D.saveTeamTemplate(teams,{name:'固定甲',teamKind:'fixed',raidSize:10,batches:[['x']]});D.saveTeamTemplate(teams,{name:'固定乙',teamKind:'fixed',raidSize:10,batches:[['y']]});D.saveTeamTemplate(teams,{name:'临时甲',teamKind:'temporary',raidSize:10,batches:[['x']]});D.saveTeamTemplate(teams,{name:'临时乙',teamKind:'temporary',raidSize:10,batches:[['x']]});}
+console.log('PASS fixed/temporary team templates: one role per account inside any team, fixed teams reserve roles across teams (same-account roles may join other fixed teams), temporary teams share roles, legacy defaults, atomic rejection, deleted teams and persistence');
