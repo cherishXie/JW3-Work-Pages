@@ -1,14 +1,14 @@
 {
-  "id": "3d077d22b9395d7b41469bc983cc68d7527855bc996173c69167cdda1fa51796",
-  "version": "0.14.0-dev.104",
+  "id": "fb264dfcaf750b1a8d29a6939f0538182670819f48de3c5797f588bcc31028e0",
+  "version": "0.14.0-dev.106",
   "channel": "dev",
-  "sourceCommit": "e788393b1bb0a95db3091e3eb58b29f83db0bf79",
-  "sourceTimestamp": 1795789253,
+  "sourceCommit": "62f9f88438ff217f10698d8603a66dc90480bfc5",
+  "sourceTimestamp": 1795952900,
   "protocol": 2,
   "releaseNotes": {
     "title": "本次更新",
     "items": [
-      "Release 0.14.0: 岛屿界面、十人分队、25人CD、批次计时与存储启动优化"
+      "固定队伍之间改为只做角色级互斥：同账号的其他角色可以编入其他固定队伍，同一角色仍不能同时属于多支固定队伍；自定义队伍编辑与保存校验同步放宽，同队账号登录冲突仍在应用排程时检查。"
     ]
   },
   "files": [
@@ -189,8 +189,8 @@
     },
     {
       "name": "daily.js",
-      "bytes": 60151,
-      "sha256": "7292717e6b8b62e01eb10353c5dc592d1438a84a9899e21cfe3c2a777c875569"
+      "bytes": 59918,
+      "sha256": "ca68c9086593256b43d3362cf614d3d985241fce72c88e0b4ccac6ee69d3c366"
     },
     {
       "name": "execution.js",
@@ -214,13 +214,13 @@
     },
     {
       "name": "app.js",
-      "bytes": 862697,
-      "sha256": "2c83a9b7feec44cb5156a2f396c7844f94e7a02d8f20559c62ba759b573d061d"
+      "bytes": 862484,
+      "sha256": "5d750a3dd24b00e736da34a4cf139bca7162b9e05e5ae0b7881849cfce59e518"
     },
     {
       "name": "version.js",
-      "bytes": 403,
-      "sha256": "429dd427d59073bd61dfe22b9f25759bae4615dbc0e9b352030c4118b7a8a3f4"
+      "bytes": 578,
+      "sha256": "65c42bf94de24bd443a7c38030d4480edbc3e49e76ea1663b9719e820943620f"
     }
   ]
 }
