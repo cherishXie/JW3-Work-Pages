@@ -788,14 +788,14 @@
   }
   function recordBatches(s,r){
     if(r.allocationBatches?.length)return r.allocationBatches.map(b=>[...b]);
-    const p=s.plans.find(p=>p.id===r.planId);if(p){const indices=r.planBatchIndices||p.batches.map((_,i)=>i),batches=indices.map(i=>p.batches[i]).filter(Boolean).map(b=>b.filter(id=>r.roleIds.includes(id))).filter(b=>b.length);if(batches.length===(r.batches||1)&&r.roleIds.every(id=>batches.some(b=>b.includes(id))))return batches;}
+    const p=planById(s,r.planId);if(p){const indices=r.planBatchIndices||p.batches.map((_,i)=>i),batches=indices.map(i=>p.batches[i]).filter(Boolean).map(b=>b.filter(id=>r.roleIds.includes(id))).filter(b=>b.length);if(batches.length===(r.batches||1)&&r.roleIds.every(id=>batches.some(b=>b.includes(id))))return batches;}
     if((r.batches||1)===1&&new Set(r.roleIds.map(id=>recordAccount(s,r,id))).size===r.roleIds.length)return [[...r.roleIds]];
     return null;
   }
   // Quantities are frozen when possible; legacy rows use the execution task and batch roster.
   function merchantUnits(s,r){
     if(r.merchantUnits)return r.merchantUnits;
-    const p=s.plans?.find(p=>p.id===r.planId),task=r.allocationTask||p?.taskSnapshots?.[r.taskId]||s.tasks.find(t=>t.id===r.taskId),ids=recordBatches(s,r);
+    const p=planById(s,r.planId),task=r.allocationTask||p?.taskSnapshots?.[r.taskId]||s.tasks.find(t=>t.id===r.taskId),ids=recordBatches(s,r);
     if(!task||!ids||!['daily5','raid10'].includes(task.partyRule)||raidCapacity(task)===25||task.dungeonRewardMode==='manual')return null;
     const c={...dungeonRewardDefaults,...r.snapshot},raid=task.partyRule==='raid10',t=raidExecutionTask(task,r.completedBossCount),bosses=t.completedBossCount??t.bossCount??(raid?1:3),out={};
     for(const batch of ids){
@@ -817,7 +817,7 @@
   }
   function calibrateMerchant(s,start,end,observed){
     dates(start,end);number(observed,'实际金币增长');let pieces=0,boxes=0,missing=0;
-    for(const r of s.records.filter(r=>r.date>=start&&r.date<=end)){const units=merchantUnits(s,r);if(!units){const t=s.tasks.find(t=>t.id===r.taskId);if(t?.partyRule==='raid10'&&raidCapacity(t)===10)missing++;continue;}for(const u of Object.values(units)){pieces+=u.raidEquipmentGold;boxes+=u.raidBoxEquipmentGold;}}
+    for(const r of recordsInRange(s,start,end)){const units=merchantUnits(s,r);if(!units){const t=s.tasks.find(t=>t.id===r.taskId);if(t?.partyRule==='raid10'&&raidCapacity(t)===10)missing++;continue;}for(const u of Object.values(units)){pieces+=u.raidEquipmentGold;boxes+=u.raidBoxEquipmentGold;}}
     if(missing)throw new Error('有 '+missing+' 条副本记录缺少可还原的批次或自动收益规则');
     if(pieces+boxes<=0)throw new Error('所选期间没有可校准的十人副本装备或宝箱记录');
     const baseline=summary(s,start,end,{},'actual').gold,delta=(observed-baseline)/(pieces+boxes),equipment=(s.config.raidEquipmentGold??100)+delta,box=(s.config.raidBoxEquipmentGold??100)+delta;
@@ -827,7 +827,7 @@
   function allocatedRecord(s,r){
     r=revalueMerchantRecord(s,r);
     if(r._roleAccounting||r.unallocated||!r.roleIds?.length||['manual','manual-none'].includes(r.allocationMethod)||r.roleAllocations&&!['attendance','task'].includes(r.allocationMethod))return r;
-    const p=s.plans.find(p=>p.id===r.planId),task=r.allocationTask||p?.taskSnapshots?.[r.taskId]||s.tasks.find(t=>t.id===r.taskId),ids=recordBatches(s,r);
+    const p=planById(s,r.planId),task=r.allocationTask||p?.taskSnapshots?.[r.taskId]||s.tasks.find(t=>t.id===r.taskId),ids=recordBatches(s,r);
     if(!task||!ids||r.financialEvent&&!r.completionOnly&&!r.incompleteMeasurement&&!r.planId)return r;
     const batches=ids.map(b=>b.map(id=>({...s.roles.find(x=>x.id===id),id,accountId:recordAccount(s,r,id)}))),config=r.snapshot||s.config,rule={...historicalRewardTask(task,config),enabled:true,prepare:0,otherCost:0};
     const basis=r.allocationBasis?{roleAllocations:r.allocationBasis}:batchRoleAllocation(rule,batches,config);
@@ -968,42 +968,112 @@
   function scopeMatches(id,selected){if(Array.isArray(selected))return !selected.length||selected.includes(id);return !selected||id===selected;}
   function eligible(s,t,scope={}) {t=taskForVersion(s,t);return s.roles.filter(r=>r.enabled!==false&&isMaxLevel(s,r)&&t.roleIds.includes(r.id)&&s.accounts.some(a=>a.id===r.accountId&&a.enabled!==false)&&(!t.requiresCamp||['hao','e'].includes(r.camp))&&(!scope.group||s.accounts.find(a=>a.id===r.accountId)?.group===scope.group)&&scopeMatches(r.id,scope.role)&&scopeMatches(r.accountId,scope.account)&&(r.level??0)>=(t.minLevel||0)&&(r.score??0)>=(t.minScore||0));}
   function cdKey(t){return t.dungeonId?'raid_'+t.dungeonId+'_'+(t.difficulty||'10人普通'):t.id;}
-  function getProgress(s,t,r,date) {const key=cdKey(t),period=cycle(t,date);return progressLookup(s).get(r.id+'|'+key+'|'+period);}
-  // Completion facts consume targets/CD, but never enter income or timing samples.
-  // Completion/execution facts are derived from the whole workspace and were rebuilt on
-  // every lookup; memoize per state object and invalidate together with the view cache.
-  let dataRevision=0;
-  const recordFacts=new WeakMap();
-  function markDirty(){dataRevision++;}
-  function computeCompletionRecords(s){if(!s.plans.some(p=>p.completionFacts?.length))return [];const measured=new Set(),whole=new Set();for(const r of s.records)if(r.planId){const key=r.planId+'|'+r.taskId;if(!r.planBatchIndices)whole.add(key);else for(const i of r.planBatchIndices)measured.add(key+'|'+i);}return s.plans.flatMap(p=>(p.completionFacts||[]).filter(f=>!whole.has(p.id+'|'+f.taskId)&&!measured.has(p.id+'|'+f.taskId+'|'+f.planBatchIndices[0])));}
-  function recordFactsFor(s){const cached=recordFacts.get(s);if(cached&&cached.rev===dataRevision&&cached.records===s.records&&cached.plans===s.plans&&cached.recordsLength===s.records.length&&cached.plansLength===s.plans.length)return cached;const completion=computeCompletionRecords(s),entry={rev:dataRevision,records:s.records,plans:s.plans,recordsLength:s.records.length,plansLength:s.plans.length,completion,execution:[...s.records,...completion]};recordFacts.set(s,entry);return entry;}
-  // Index execution CD rows and manual progress by role so forecast loops do not
-  // rescan every record for each batch.
-  let cdLookupCache=null,progressLookupCache=null;
-  function cdLookup(s){
-    const facts=recordFactsFor(s);
-    if(cdLookupCache&&cdLookupCache.facts===facts&&cdLookupCache.rev===dataRevision)return cdLookupCache.map;
-    const map=new Map();
-    for(const r of facts.execution){
-      if(!r.dungeonId)continue;
-      const key=cdKey({dungeonId:r.dungeonId,difficulty:r.difficulty});
-      for(const id of r.roleIds||[]){const k=key+'|'+id;const list=map.get(k);if(list)list.push(r);else map.set(k,[r]);}
-    }
-    cdLookupCache={facts,rev:dataRevision,map};return map;
+  // Build read-only partitions lazily. Calendar dates and game refresh cycles
+  // are separate because a late recording can belong to the previous cycle.
+  const taskHistories=new WeakMap();
+  function groupRows(rows,keyFor){
+    const groups=new Map();
+    for(const row of rows){const key=keyFor(row);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
+    return groups;
   }
-  function progressLookup(s){
-    if(progressLookupCache&&progressLookupCache.rows===s.progress&&progressLookupCache.tasks===s.tasks)return progressLookupCache.map;
-    const map=new Map(),tasks=new Map(s.tasks.map(t=>[t.id,t]));
-    for(const p of s.progress){const key=cdKey(p.cdKeySnapshot?{dungeonId:p.cdKeySnapshot.dungeonId,difficulty:p.cdKeySnapshot.difficulty}:tasks.get(p.taskId)||{});const k=p.roleId+'|'+key+'|'+p.cycle;map.set(k,p);}
-    progressLookupCache={rows:s.progress,tasks:s.tasks,map};return map;
+  function createTaskHistory(){return new Map();}
+  function withTaskHistory(s,read,history=createTaskHistory()){
+    if(taskHistories.has(s))return read();
+    taskHistories.set(s,history);
+    try{return read();}finally{taskHistories.delete(s);}
   }
-  function completionRecords(s){return recordFactsFor(s).completion;}
-  function executionRecords(s){return recordFactsFor(s).execution;}
-  function cdRecord(s,t,roleId,date){if(!t.dungeonId)return null;const key=cdKey(t),period=cycle(t,date);return (cdLookup(s).get(key+'|'+roleId)||[]).find(r=>(r.cycle||cycle(t,r.date))===period);}
+  function historyLookup(s,key,build){
+    const history=taskHistories.get(s);if(!history)return build();
+    if(!history.has(key))history.set(key,build());
+    return history.get(key);
+  }
+  function dateRows(s,key,rows,start,end){
+    if(!start&&!end)return rows();
+    const inRange=r=>(!start||r.date>=start)&&(!end||r.date<=end);
+    if(!taskHistories.has(s))return rows().filter(inRange);
+    const weeks=historyLookup(s,'weeks:'+key,()=>{
+      const dates=new Map();
+      return groupRows(rows().map((row,index)=>({row,index})),({row})=>{
+        const d=row.date;if(!d||!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d+'T12:00:00+08:00')))return '';
+        if(!dates.has(d))dates.set(d,weekStart(d));return dates.get(d);
+      });
+    });
+    const first=start&&weekStart(start);
+    const selected=(weeks.get('')||[]).slice();
+    // Probe the requested weeks directly. Open-ended requests can use all
+    // existing partitions, even for histories with large gaps.
+    if(start&&end){
+      for(let week=first;week<=end;week=addDays(week,7))for(const entry of weeks.get(week)||[])selected.push(entry);
+    }else for(const [week,bucket]of weeks)if(week&&(!end||week<=end)&&(!first||week>=first))for(const entry of bucket)selected.push(entry);
+    return selected.sort((a,b)=>a.index-b.index).map(({row})=>row).filter(inRange);
+  }
+  function plansInRange(s,start,end){return dateRows(s,'plans',()=>s.plans,start,end);}
+  function recordsInRange(s,start,end){return dateRows(s,'records',()=>s.records,start,end);}
+  function progressInRange(s,start,end){return dateRows(s,'progress',()=>s.progress,start,end);}
+  function measuredForPlan(s,planId){
+    if(!taskHistories.has(s))return s.records.filter(r=>r.planId===planId);
+    return historyLookup(s,'measuredByPlan',()=>groupRows(s.records,r=>r.planId)).get(planId)||[];
+  }
+  function planById(s,id){
+    if(!taskHistories.has(s))return s.plans?.find(p=>p.id===id);
+    return historyLookup(s,'planById',()=>new Map((s.plans||[]).map(p=>[p.id,p]))).get(id);
+  }
+  function recordById(s,id){
+    if(!taskHistories.has(s))return s.records.find(r=>r.id===id);
+    return historyLookup(s,'recordById',()=>new Map(s.records.map(r=>[r.id,r]))).get(id);
+  }
+  function cycleLookup(s,t,when){
+    return historyLookup(s,'cycle:'+JSON.stringify([t.period,t.resetHour||0,t.resetDays,t.resetDay??5,when]),()=>cycle(t,when));
+  }
+  function progressForCycle(s,key,period){
+    const rows=historyLookup(s,'progressByCycle',()=>{
+      const tasks=new Map(s.tasks.map(t=>[t.id,t]));
+      return groupRows(s.progress,p=>JSON.stringify([p.cdKeySnapshot||cdKey(tasks.get(p.taskId)||{}),p.cycle]));
+    });
+    return rows.get(JSON.stringify([key,period]))||[];
+  }
+  function getProgress(s,t,r,date){
+    const key=cdKey(t),period=cycleLookup(s,t,date);
+    if(!taskHistories.has(s))return s.progress.find(p=>p.roleId===r.id&&(p.cdKeySnapshot||cdKey(s.tasks.find(x=>x.id===p.taskId)||{}))===key&&p.cycle===period);
+    return progressForCycle(s,key,period).find(p=>p.roleId===r.id);
+  }
+  // A measured batch supersedes its completion fact, even across date partitions.
+  function planCompletionRecords(s,p){
+    if(!p.completionFacts?.length)return [];
+    return historyLookup(s,'facts:'+p.id,()=>{
+      const measured=groupRows(measuredForPlan(s,p.id),r=>r.taskId);
+      return p.completionFacts.filter(f=>!(measured.get(f.taskId)||[]).some(r=>!r.planBatchIndices||r.planBatchIndices.includes(f.planBatchIndices[0])));
+    });
+  }
+  function completionRecords(s,start,end){
+    return withTaskHistory(s,()=>dateRows(s,'facts',()=>historyLookup(s,'completionRecords',()=>s.plans.flatMap(p=>planCompletionRecords(s,p))),start,end));
+  }
+  function planExecutionRows(s,p){return [...measuredForPlan(s,p.id),...planCompletionRecords(s,p)];}
+  function executionRecords(s,start,end){
+    if(start||end)return [...recordsInRange(s,start,end),...completionRecords(s,start,end)];
+    return historyLookup(s,'executionRecords',()=>[...s.records,...completionRecords(s)]);
+  }
+  function cycleRecords(s,t,period,cdOnly=false){
+    const key=cdKey(t);
+    const groups=historyLookup(s,'executionByTask',()=>groupRows(executionRecords(s),r=>JSON.stringify([!!r.dungeonId,r.dungeonId?cdKey(r):r.taskId])));
+    const rules=JSON.stringify([t.period,t.resetHour||0,t.resetDays,t.resetDay??5]);
+    const buckets=historyLookup(s,'executionByCycle:'+JSON.stringify([key,t.id,cdOnly,rules]),()=>{
+      const raid=groups.get(JSON.stringify([true,key]))||[],ordinary=cdOnly?[]:groups.get(JSON.stringify([false,t.id]))||[];
+      // Keep execution order where ordinary and dungeon records can coexist.
+      const order=raid.length&&ordinary.length?historyLookup(s,'executionOrder',()=>new Map(executionRecords(s).map((r,i)=>[r,i]))):null;
+      const rows=order?[...raid,...ordinary].sort((a,b)=>order.get(a)-order.get(b)):[...raid,...ordinary];
+      return groupRows(rows,r=>r.cycle||cycleLookup(s,t,cdOnly?r.date:r.startedAt||r.date));
+    });
+    return buckets.get(period)||[];
+  }
+  function cdRecord(s,t,roleId,date){
+    if(!t.dungeonId)return null;
+    return withTaskHistory(s,()=>cycleRecords(s,t,cycleLookup(s,t,date),true).find(r=>r.roleIds.includes(roleId)));
+  }
   function effectiveProgress(s,t,r,when,lookup){
-    const manual=lookup?lookup.manual.get(r.id):getProgress(s,t,r,when),target=manual?.target??t.target,period=lookup?.period||cycle(t,when);
-    const records=lookup?lookup.records.get(r.id)||[]:executionRecords(s).filter(x=>x.roleIds.includes(r.id)&&(x.dungeonId?cdKey(x)===cdKey(t):x.taskId===t.id)&&(x.cycle||cycle(t,x.startedAt||x.date))===period);
-    const actualCompleted=records.reduce((n,x)=>n+(x.attendanceWeights?.[r.id]??(x.planBatchIndices?x.planBatchIndices.reduce((k,i)=>k+Number(s.plans.find(p=>p.id===x.planId)?.batches[i]?.includes(r.id)),0):1)),0);
+    const manual=lookup?lookup.manual.get(r.id):getProgress(s,t,r,when),target=manual?.target??t.target,period=lookup?.period||cycleLookup(s,t,when);
+    const records=lookup?lookup.records.get(r.id)||[]:cycleRecords(s,t,period).filter(x=>x.roleIds.includes(r.id));
+    const actualCompleted=records.reduce((n,x)=>n+(x.attendanceWeights?.[r.id]??(x.planBatchIndices?x.planBatchIndices.reduce((k,i)=>k+Number(planById(s,x.planId)?.batches[i]?.includes(r.id)),0):1)),0);
     const completed=Math.max(manual?.completed||0,actualCompleted),status=completed>=target&&completed>0?'completed':completed>0?'progressing':manual?.status||'planned';
     const completionOnly=records.some(x=>x.completionOnly),measuredCompleted=records.filter(x=>!x.completionOnly).length;
     return {...manual,target,completed,status,actualCompleted,measuredCompleted,completionOnly,manualStatus:manual?.status,source:actualCompleted?(completionOnly?'完成登记'+(measuredCompleted?' / 实测':''):'实测')+(manual?' / 手工':''):manual?.source||''};
@@ -1028,15 +1098,35 @@
     return cycle(t,planStart(s,p,taskId))<cycle(t,when);
   }
   function recordedBatchIndices(s,p,taskId=p.taskId){
-    const rows=executionRecords(s).filter(r=>r.planId===p.id&&r.taskId===taskId);
+    const stored=planById(s,p.id),rows=(stored?planExecutionRows(s,stored):measuredForPlan(s,p.id)).filter(r=>r.taskId===taskId);
     if(rows.some(r=>!r.planBatchIndices)||!rows.length&&!p.closedBatches?.[taskId]?.length&&(p.executed||p.executedTaskIds?.includes(taskId)))return p.batches.map((_,i)=>i);
     return [...new Set(rows.flatMap(r=>r.planBatchIndices||[]))];
   }
   function pendingBatchIndices(s,p,taskId=p.taskId){if(p.cancelled)return [];const used=new Set([...recordedBatchIndices(s,p,taskId),...(p.closedBatches?.[taskId]||[])]);return p.batches.map((_,i)=>i).filter(i=>!used.has(i));}
-  function reservedCount(s,t,roleId,when,excludePlanId=null){return s.plans.filter(p=>p.id!==excludePlanId&&!p.cancelled).reduce((n,p)=>n+(p.routeTaskIds||[p.taskId]).reduce((v,id)=>{const other=s.tasks.find(x=>x.id===id);return v+(other&&cdKey(other)===cdKey(t)&&cycle(other,planStart(s,p,id))===cycle(t,when)?pendingBatchIndices(s,p,id).filter(i=>p.batches[i].includes(roleId)).length:0);},0),0);}
-  function availableCount(s,t,r,when,excludePlanId=null){const p=effectiveProgress(s,t,r,when);return p.status==='skipped'?0:Math.max(0,p.target-p.completed-reservedCount(s,t,r.id,when,excludePlanId));}
-  function availableRoles(s,t,when,scope={},excludePlanId=null){return eligible(s,t,scope).filter(r=>availableCount(s,t,r,when,excludePlanId)>0);}
-  function validatePlanCapacity(s,p,excludePlanId=p.id){
+  function reservedCount(s,t,roleId,when,excludePlanId=null){
+    const key=cdKey(t),period=cycleLookup(s,t,when);
+    const routes=historyLookup(s,'routesByTask',()=>{
+      const tasks=new Map(s.tasks.map(t=>[t.id,t])),rows=[];
+      for(const p of s.plans)if(!p.cancelled)for(const id of p.routeTaskIds||[p.taskId]){
+        const task=tasks.get(id);if(task)rows.push({p,task});
+      }
+      return groupRows(rows,x=>cdKey(x.task));
+    });
+    const cycles=historyLookup(s,'routeCycles:'+key,()=>groupRows(routes.get(key)||[],({p,task})=>cycleLookup(s,task,planStart(s,p,task.id))));
+    const reserved=historyLookup(s,'reservations:'+JSON.stringify([key,period]),()=>{
+      const roles=new Map();
+      for(const {p,task} of cycles.get(period)||[])for(const i of pendingBatchIndices(s,p,task.id))for(const id of new Set(p.batches[i])){
+        if(!roles.has(id))roles.set(id,new Map());
+        const plans=roles.get(id);plans.set(p.id,(plans.get(p.id)||0)+1);
+      }
+      return roles;
+    }).get(roleId);
+    return reserved?[...reserved.values()].reduce((sum,count)=>sum+count,0)-(reserved.get(excludePlanId)||0):0;
+  }
+  function availableCount(s,t,r,when,excludePlanId=null){return withTaskHistory(s,()=>{const p=effectiveProgress(s,t,r,when);return p.status==='skipped'?0:Math.max(0,p.target-p.completed-reservedCount(s,t,r.id,when,excludePlanId));});}
+  function availableRoles(s,t,when,scope={},excludePlanId=null){return withTaskHistory(s,()=>eligible(s,t,scope).filter(r=>availableCount(s,t,r,when,excludePlanId)>0));}
+  function validatePlanCapacity(s,p,excludePlanId=p.id){return withTaskHistory(s,()=>validatePlanCapacityInHistory(s,p,excludePlanId));}
+  function validatePlanCapacityInHistory(s,p,excludePlanId=p.id){
     const seen=new Map();for(const id of p.routeTaskIds||[p.taskId]){const t=s.tasks.find(t=>t.id===id);if(!t?.enabled)throw new Error('任务已停用');const when=planStart(s,p,id);for(const i of pendingBatchIndices(s,{...p,executed:false,executedTaskIds:[]},id))for(const roleId of p.batches[i]){const r=eligible(s,t).find(r=>r.id===roleId);if(!r)throw new Error('角色资格待确认或不满足任务要求');const key=[roleId,cdKey(t),cycle(t,when)].join('|'),count=(seen.get(key)||0)+1;seen.set(key,count);if(count>availableCount(s,t,r,when,excludePlanId))throw new Error(r.name+'：周期 '+cycle(t,when)+' 目标已完成或被其他排程占用，请查看原方案');}}
     return true;
   }
@@ -1100,7 +1190,10 @@
     const tasks=taskIds.map(id=>{const t=s.tasks.find(t=>t.id===id);return t&&{...(fullRaid?planningTask(taskForVersion(s,t)):taskForVersion(s,t)),raidMode,externalPlayerSeats};});
     if(!tasks.length||tasks.some(t=>!t||!t.enabled||t.partyRule!=='raid10'))throw new Error('串本路线只能选择启用的副本任务');
     if(new Set(tasks.map(cdKey)).size!==tasks.length)throw new Error('同一路线不能重复选择相同副本 CD');
-    const available=availableRoles(s,tasks[0],date,scope,excludePlanId).filter(r=>tasks.every(t=>availableRoles(s,t,date,scope,excludePlanId).some(x=>x.id===r.id)));
+    const available=withTaskHistory(s,()=>{
+      const [first,...rest]=tasks.map(t=>availableRoles(s,t,date,scope,excludePlanId)),members=rest.map(roles=>new Set(roles.map(r=>r.id)));
+      return first.filter(r=>members.every(ids=>ids.has(r.id)));
+    });
     const compatible=tasks.filter(t=>raidCapacity(t)===raidCapacity(tasks[0]));
     const primary={...tasks[0],runs:Math.min(...tasks.map(t=>t.runs)),...(raidMode!=='legacy'?{routePartyTasks:tasks,tank:Math.max(...compatible.map(t=>t.tank||0)),heal:Math.max(...compatible.map(t=>t.heal||0)),allowCompanions:compatible.every(t=>t.allowCompanions!==false),companionLimit:Math.min(...compatible.map(t=>t.companionLimit??3))}:{})},g=teamCandidates(primary,available,locks,s.config.concurrency),parties=[];
     for(const party of g.parties||[]){try{for(const t of tasks)validateParty(partyTask(t,party.teamConfig?.playerSeats==='auto'?undefined:party.teamConfig),party.players,partyCompanions(partyTask(t,party.teamConfig?.playerSeats==='auto'?undefined:party.teamConfig),party.players,party.companions),s.config.concurrency);parties.push(party);}catch{}}
@@ -1156,8 +1249,15 @@
   }
   function inScope(s,r,scope={}){return !!scopedRecord(s,r,scope);}
   function planStart(s,p,taskId=p.taskId){
+    if(!taskHistories.has(s))return calculatePlanStart(s,p,taskId);
+    const plans=historyLookup(s,'planStart',()=>new WeakMap());
+    if(!plans.has(p))plans.set(p,new Map());
+    const times=plans.get(p);if(!times.has(taskId))times.set(taskId,calculatePlanStart(s,p,taskId));
+    return times.get(taskId);
+  }
+  function calculatePlanStart(s,p,taskId){
     let at=instant(p.startedAt||p.date);
-    for(const id of p.routeTaskIds||[p.taskId]){if(id===taskId)break;const t=p.taskSnapshots?.[id]||s.tasks.find(t=>t.id===id),records=s.records.filter(r=>r.planId===p.id&&r.taskId===id),done=new Set(records.flatMap(r=>r.planBatchIndices||p.batches.map((_,i)=>i))),pending=p.batches.filter((_,i)=>!done.has(i)&&!p.closedBatches?.[id]?.includes(i));if(t){const predicted=calculateBatches({...t,prepare:done.size?0:t.prepare,otherCost:0},pending.map(b=>b.map(id=>s.roles.find(r=>r.id===id))),s.config).minutes;at=Math.max(at+records.reduce((n,r)=>n+r.minutes,0)*60000,...records.map(r=>instant(r.startedAt||new Date(at))+r.minutes*60000))+predicted*60000;}}
+    for(const id of p.routeTaskIds||[p.taskId]){if(id===taskId)break;const t=p.taskSnapshots?.[id]||s.tasks.find(t=>t.id===id),records=measuredForPlan(s,p.id).filter(r=>r.taskId===id),done=new Set(records.flatMap(r=>r.planBatchIndices||p.batches.map((_,i)=>i))),pending=p.batches.filter((_,i)=>!done.has(i)&&!p.closedBatches?.[id]?.includes(i));if(t){const predicted=calculateBatches({...t,prepare:done.size?0:t.prepare,otherCost:0},pending.map(b=>b.map(id=>s.roles.find(r=>r.id===id))),s.config).minutes;at=Math.max(at+records.reduce((n,r)=>n+r.minutes,0)*60000,...records.map(r=>instant(r.startedAt||new Date(at))+r.minutes*60000))+predicted*60000;}}
     return new Date(at).toISOString();
   }
   // Keep the confirmed template for historical plan/actual comparisons. Archives
@@ -1183,19 +1283,56 @@
     if(t.partyRule!=='raid10'||raidCapacity(t)===25||t.dungeonRewardMode!==undefined||t.sharedMode!=='batch'||![200,300].includes(t.gold)||![bosses*300,bosses*400].includes(t.shared))return t;
     return {...t,gold:t.gold/100*(c.raidBoxEquipmentGold??100),shared:bosses*100+(t.shared-bosses*100)/100*(c.raidEquipmentGold??100)};
   }
-  function confirmedForecast(s,start,end,scope={}){
-    const usage=new Map(),warnings=[],participation=[],rows=new Map(s.tasks.map(t=>[t.id,[]])),execution=executionRecords(s),taskById=new Map(s.tasks.map(t=>[t.id,t])),roleById=new Map(s.roles.map(r=>[r.id,r]));
-    const forecastStarted=performance.now();let forecastPlan=0,forecastEligible=0,forecastBatch=0,forecastPrice=0;
-    const scopedRoleIds=scope.role||scope.account?new Set(s.roles.filter(r=>scopeMatches(r.id,scope.role)&&scopeMatches(r.accountId,scope.account)).map(r=>r.id)):null;
-    for(const p of [...s.plans].filter(p=>!p.cancelled&&p.date<=end&&p.date>=addDays(start,-1)).sort((a,b)=>instant(a.startedAt||a.date)-instant(b.startedAt||b.date)||(a.createdAt||'').localeCompare(b.createdAt||''))){
-      if(scopedRoleIds&&!p.batches.some(batch=>batch.some(id=>scopedRoleIds.has(id))))continue;
-      for(const taskId of p.routeTaskIds||[p.taskId]){
-        const planStarted=performance.now();const when=instant(planStart(s,p,taskId)),taskWhen=new Date(when).toISOString(),taskDate=dateKey(new Date(when)),current=taskById.get(taskId);forecastPlan+=performance.now()-planStarted;if(!current)continue;
-        const eligibleStarted=performance.now();const t=historicalRewardTask(taskForVersion(s,p.taskSnapshots?.[taskId]||current),s.config),validationTask=taskForVersion(s,{...current,...p.taskSnapshots?.[taskId],enabled:current.enabled}),batches=[],fullBatches=[],fullBatchIndices=[],selectedIds=new Set(),done=new Set(recordedBatchIndices(s,p,taskId)),full=eligible(s,validationTask),selected=new Set(eligible(s,validationTask,scope).map(r=>r.id));forecastEligible+=performance.now()-eligibleStarted;
-        for(const [i,ids]of p.batches.entries()){
-          if(p.closedBatches?.[taskId]?.includes(i))continue;
-          const completed=done.has(i),event=execution.find(r=>r.planId===p.id&&r.taskId===taskId&&(!r.planBatchIndices||r.planBatchIndices.includes(i)));
-          const key=id=>[id,cdKey(t),event?.cycle||cycle(t,taskWhen)].join('|');
+  function forecastEntries(s){
+    return historyLookup(s,'forecastEntries',()=>{
+      const tasks=new Map(s.tasks.map(t=>[t.id,t]));
+      const plans=s.plans.filter(p=>!p.cancelled).sort((a,b)=>instant(a.startedAt||a.date)-instant(b.startedAt||b.date)||(a.createdAt||'').localeCompare(b.createdAt||''));
+      return plans.flatMap(p=>{
+        const entries=groupRows(planExecutionRows(s,p),r=>r.taskId);
+        return (p.routeTaskIds||[p.taskId]).flatMap(taskId=>{
+          const current=tasks.get(taskId);if(!current)return [];
+          const taskWhen=planStart(s,p,taskId),when=instant(taskWhen),date=dateKey(new Date(when));
+          const t=historicalRewardTask(taskForVersion(s,p.taskSnapshots?.[taskId]||current),s.config),taskKey=cdKey(t);
+          const batchRows=[],keys=new Set(),events=entries.get(taskId)||[];
+          for(const [i,ids] of p.batches.entries()){
+            if(p.closedBatches?.[taskId]?.includes(i))continue;
+            const event=events.find(r=>!r.planBatchIndices||r.planBatchIndices.includes(i)),period=event?.cycle||cycleLookup(s,t,taskWhen);
+            const key=id=>[id,taskKey,period].join('|');
+            for(const id of ids)keys.add(key(id));
+            batchRows.push({i,ids,event,key});
+          }
+          return [{p,taskId,taskWhen,when,date,current,t,batchRows,keys:[...keys]}];
+        });
+      });
+    });
+  }
+  function confirmedForecast(s,start,end,scope={}){return withTaskHistory(s,()=>confirmedForecastInHistory(s,start,end,scope));}
+  function confirmedForecastInHistory(s,start,end,scope={}){
+    const started=performance.now(),usage=new Map(),warnings=[],participation=[],rows=new Map(s.tasks.map(t=>[t.id,[]])),roleById=new Map(s.roles.map(r=>[r.id,r]));
+    const targets=new Map(),manualCompleted=new Map(),eligibleTasks=new Map();
+    for(const d of dates(start,end))for(const t of s.tasks)if(t.enabled&&t.days.includes(weekday(d))){
+      if(!eligibleTasks.has(t.id))eligibleTasks.set(t.id,eligible(s,t,scope));
+      const period=cycleLookup(s,t,d),key=cdKey(t);
+      for(const r of eligibleTasks.get(t.id)){
+        const unique=[r.id,key,period].join('|');if(targets.has(unique))continue;
+        const manual=getProgress(s,t,r,d);targets.set(unique,manual?.status==='skipped'?0:manual?.target??t.target);
+        if(manual?.completed)manualCompleted.set(unique,manual.completed);
+      }
+    }
+    const candidates=forecastEntries(s).filter(({p})=>p.date<=end);
+    const relevant=new Set(targets.keys()),selectedEntries=[];
+    // Work backwards through possible quota dependencies. A historical team
+    // may affect a later plan in the same refresh cycle via any of its members.
+    for(let i=candidates.length-1;i>=0;i--){
+      const entry=candidates[i],inRange=entry.date>=start&&entry.date<=end;
+      if(!inRange&&!entry.keys.some(key=>relevant.has(key)))continue;
+      selectedEntries.push(entry);
+      for(const key of entry.keys)relevant.add(key);
+    }
+    for(const {p,taskId,taskWhen,when,date:taskDate,current,t,batchRows} of selectedEntries.reverse()){
+        const validationTask=taskForVersion(s,{...current,...p.taskSnapshots?.[taskId],enabled:current.enabled}),batches=[],fullBatches=[],fullBatchIndices=[],selectedIds=new Set(),done=new Set(recordedBatchIndices(s,p,taskId)),full=eligible(s,validationTask),selected=new Set(eligible(s,validationTask,scope).map(r=>r.id));
+        for(const {i,ids,event,key} of batchRows){
+          const completed=done.has(i);
           // Completed batches are evidence. Current membership, caps, manual
           // progress and duty edits must never erase their confirmed baseline.
           const allowed=completed?ids.map(id=>{const r=roleById.get(id);return r&&{...r,accountId:event?.roleAccounts?.[id]||r.accountId};}).filter(Boolean):ids.map(id=>full.find(r=>r.id===id)).filter(r=>{
@@ -1219,32 +1356,39 @@
             for(const r of allowed)if(scoped.has(r.id))selectedIds.add(r.id);batches.push(allowed);
           }catch(e){if(taskDate>=start&&taskDate<=end)warnings.push(t.name+'：'+e.message+'，该批次未计入预测');}
         }
-        const batchStarted=performance.now();const scopedTask={...t,enabled:true,prepare:batches.includes(fullBatches[0])?t.prepare:0,otherCost:batches.includes(fullBatches[0])?t.otherCost:0};
-        const result=scopedPrediction(pricePrediction(s,t,calculateBatches(scopedTask,batches,pricingConfig(s,new Date(when))),new Date(when),fullBatches),selectedIds);forecastPrice+=performance.now()-batchStarted;
-        if(taskDate>=start&&taskDate<=end){rows.get(taskId).push(result);if(![scope.role,scope.account,scope.group].some(v=>Array.isArray(v)?v.length:!!v)&&fullBatches.length)participation.push({planId:p.id,taskId,date:taskDate,startedAt:new Date(when).toISOString(),prepare:t.prepare||0,batchMinutes:t.minutes/t.efficiency,batchWaveIndices:fullBatches.map((_,i)=>dailyExecutionWaves(t,fullBatches,s.config).findIndex(w=>w.includes(i))),batchIndices:fullBatchIndices,onlinePerVisit:t.minutes/t.efficiency+t.onlineExtra,batches:fullBatches.map(batch=>batch.map(r=>({roleId:r.id,accountId:r.accountId}))),result});}
-      }
+        if(taskDate<start||taskDate>end)continue;
+        const scopedTask={...t,enabled:true,prepare:batches.includes(fullBatches[0])?t.prepare:0,otherCost:batches.includes(fullBatches[0])?t.otherCost:0};
+        const result=scopedPrediction(pricePrediction(s,t,calculateBatches(scopedTask,batches,pricingConfig(s,new Date(when))),new Date(when),fullBatches),selectedIds);
+        rows.get(taskId).push(result);
+        if(![scope.role,scope.account,scope.group].some(v=>Array.isArray(v)?v.length:!!v)&&fullBatches.length){
+          const waves=dailyExecutionWaves(t,fullBatches,s.config);
+          participation.push({planId:p.id,taskId,date:taskDate,startedAt:taskWhen,prepare:t.prepare||0,batchMinutes:t.minutes/t.efficiency,batchWaveIndices:fullBatches.map((_,i)=>waves.findIndex(w=>w.includes(i))),batchIndices:fullBatchIndices,onlinePerVisit:t.minutes/t.efficiency+t.onlineExtra,batches:fullBatches.map(batch=>batch.map(r=>({roleId:r.id,accountId:r.accountId}))),result});
+        }
     }
     const tasks=s.tasks.filter(t=>t.enabled||rows.get(t.id)?.length).map(task=>({task,...sum(rows.get(task.id)||[],s.config),hasData:true}));
-    const seen=new Set(),targetRoles=new Map();let unassignedTargets=0;
-    for(const d of dates(start,end))for(const t of s.tasks.filter(t=>t.enabled&&t.days.includes(weekday(d)))){
-      let roles=targetRoles.get(t.id);if(!roles){roles=eligible(s,t,scope);targetRoles.set(t.id,roles);}
-      for(const r of roles){const key=[r.id,cdKey(t),cycle(t,d)].join('|');if(seen.has(key))continue;seen.add(key);const p=getProgress(s,t,r,d);if(p?.status==='skipped')continue;unassignedTargets+=Math.max(0,(p?.target??t.target)-Math.max(p?.completed||0,usage.get(key)||0));}
-    }
-    const mark=(label,ms)=>globalThis.WorkbenchBoot?.timing?.(label,ms);
-    mark('预测-开始',forecastPlan);mark('预测-资格',forecastEligible);mark('预测-收益',forecastPrice);mark('预测-总计',performance.now()-forecastStarted);
+    let unassignedTargets=0;for(const [key,target]of targets)unassignedTargets+=Math.max(0,target-Math.max(manualCompleted.get(key)||0,usage.get(key)||0));
+    globalThis.WorkbenchBoot?.timing?.('预测-总计',performance.now()-started);
     return {...sum(tasks,s.config),tasks,participation,hasData:true,unassignedTargets,forecastWarnings:[...new Set(warnings)],start,end};
   }
-  function incomeRecords(s){
+  function incomeRecords(s,start,end){return withTaskHistory(s,()=>incomeRecordsInHistory(s,start,end));}
+  function incomeRecordsInHistory(s,start,end){
     const ownership=(e,r,ids)=>({roleAccounts:Object.fromEntries(ids.map(id=>[id,e.roleAccounts?.[id]||r?.roleAccounts?.[id]||s.roles.find(x=>x.id===id)?.accountId])),roleGroups:Object.fromEntries(ids.map(id=>[id,e.roleGroups?.[id]??r?.roleGroups?.[id]??s.accounts.find(a=>a.id===(r?.roleAccounts?.[id]||s.roles.find(x=>x.id===id)?.accountId))?.group??'']))});
-    const wage=(s.wageReceipts||[]).map(e=>{const r=s.records.find(r=>r.id===e.recordId),ids=e.roleId?[e.roleId]:r?.roleIds||[];return {...e,...ownership(e,r,ids),taskId:r?.taskId||'wage_income',roleIds:ids,gold:e.gold,minutes:0,onlineMinutes:0,otherCost:0,accountMinutes:{},financialEvent:true};});
-    const sales=(s.materialSales||[]).map(e=>{const m=s.materials.find(m=>m.id===e.materialId),r=s.records.find(r=>r.id===m.recordId),ids=e.roleId?[e.roleId]:r?.roleIds||s.roles.map(r=>r.id);return {...e,...ownership(e,r,ids),taskId:r?.taskId||'material_income',roleIds:ids,unallocated:!e.roleId&&!r,gold:e.quantity*e.unitGold-e.feeGold,minutes:0,onlineMinutes:0,otherCost:0,accountMinutes:{},financialEvent:true};});
-    const expenses=s.ledger.filter(e=>e.direction==='out'&&!e.linkedEventId&&(e.roiCost===true||e.category==='consumption'&&e.roiCost!==false)&&!['transfer','adjustment'].includes(e.category)).map(e=>{const r=s.records.find(r=>r.id===e.recordId),ids=[e.roleId];return {...e,...ownership(e,r,ids),taskId:r?.taskId||'operating_cost',roleIds:ids,gold:0,goldCost:e.gold,snapshot:e.snapshot||{...s.config,saleRate:1,fee:0},minutes:0,onlineMinutes:0,otherCost:0,accountMinutes:{},financialEvent:true,expense:true};});
-    const inherit=e=>{if(e.roleIds.length<=1||e.unallocated)return e;const source=s.records.find(r=>r.id===(e.recordId||(s.materials||[]).find(m=>m.id===e.materialId)?.recordId)),parent=source&&allocatedRecord(s,source);if(!parent?.roleAllocations)return e;const batches=recordBatches(s,parent),weights=Object.fromEntries(e.roleIds.map(id=>[id,parent.allocationMethod==='manual'?parent.roleAllocations[id]?.gold||0:batches?batches.reduce((n,b)=>n+(b.includes(id)?1/b.length:0),0):1])),total=Object.values(weights).reduce((n,x)=>n+x,0);return {...e,allocationMethod:'manual',roleAllocations:Object.fromEntries(e.roleIds.map(id=>[id,{gold:e.gold*(total?weights[id]/total:1/e.roleIds.length),minutes:0,onlineMinutes:0,otherCost:0}]))};};
-    return [...s.records,...completionRecords(s).filter(f=>f.measurements).map(partialMeasurementRecord)].map(r=>allocatedRecord(s,r)).concat(wage.map(inherit),sales.map(inherit),expenses);
+    const wage=dateRows(s,'wageReceipts',()=>s.wageReceipts||[],start,end).map(e=>{const r=recordById(s,e.recordId),ids=e.roleId?[e.roleId]:r?.roleIds||[];return {...e,...ownership(e,r,ids),taskId:r?.taskId||'wage_income',roleIds:ids,gold:e.gold,minutes:0,onlineMinutes:0,otherCost:0,accountMinutes:{},financialEvent:true};});
+    const sales=dateRows(s,'materialSales',()=>s.materialSales||[],start,end).map(e=>{const m=s.materials.find(m=>m.id===e.materialId),r=recordById(s,m.recordId),ids=e.roleId?[e.roleId]:r?.roleIds||s.roles.map(r=>r.id);return {...e,...ownership(e,r,ids),taskId:r?.taskId||'material_income',roleIds:ids,unallocated:!e.roleId&&!r,gold:e.quantity*e.unitGold-e.feeGold,minutes:0,onlineMinutes:0,otherCost:0,accountMinutes:{},financialEvent:true};});
+    const expenses=dateRows(s,'ledger',()=>s.ledger,start,end).filter(e=>e.direction==='out'&&!e.linkedEventId&&(e.roiCost===true||e.category==='consumption'&&e.roiCost!==false)&&!['transfer','adjustment'].includes(e.category)).map(e=>{const r=recordById(s,e.recordId),ids=[e.roleId];return {...e,...ownership(e,r,ids),taskId:r?.taskId||'operating_cost',roleIds:ids,gold:0,goldCost:e.gold,snapshot:e.snapshot||{...s.config,saleRate:1,fee:0},minutes:0,onlineMinutes:0,otherCost:0,accountMinutes:{},financialEvent:true,expense:true};});
+    const inherit=e=>{if(e.roleIds.length<=1||e.unallocated)return e;const source=recordById(s,e.recordId||(s.materials||[]).find(m=>m.id===e.materialId)?.recordId),parent=source&&allocatedRecord(s,source);if(!parent?.roleAllocations)return e;const batches=recordBatches(s,parent),weights=Object.fromEntries(e.roleIds.map(id=>[id,parent.allocationMethod==='manual'?parent.roleAllocations[id]?.gold||0:batches?batches.reduce((n,b)=>n+(b.includes(id)?1/b.length:0),0):1])),total=Object.values(weights).reduce((n,x)=>n+x,0);return {...e,allocationMethod:'manual',roleAllocations:Object.fromEntries(e.roleIds.map(id=>[id,{gold:e.gold*(total?weights[id]/total:1/e.roleIds.length),minutes:0,onlineMinutes:0,otherCost:0}]))};};
+    return [...(start||end?recordsInRange(s,start,end):s.records),...completionRecords(s,start,end).filter(f=>f.measurements).map(partialMeasurementRecord)].map(r=>allocatedRecord(s,r)).concat(wage.map(inherit),sales.map(inherit),expenses);
   }
-  function summary(s,start,end,scope={},mode='estimated') {
+  function hasIndependentIncome(s,taskId){
+    if(taskId==='material_income')return (s.materialSales||[]).some(e=>{
+      const material=s.materials.find(m=>m.id===e.materialId);return !recordById(s,material?.recordId);
+    });
+    return s.ledger.some(e=>e.direction==='out'&&!e.linkedEventId&&(e.roiCost===true||e.category==='consumption'&&e.roiCost!==false)&&!['transfer','adjustment'].includes(e.category)&&!recordById(s,e.recordId));
+  }
+  function summary(s,start,end,scope={},mode='estimated'){return withTaskHistory(s,()=>summaryInHistory(s,start,end,scope,mode));}
+  function summaryInHistory(s,start,end,scope={},mode='estimated'){
     if(mode==='estimated'){dates(start,end);return confirmedForecast(s,start,end,scope);}
-    const actualRows=mode==='actual'?incomeRecords(s):[],ds=dates(start,end),estimateUsage=new Set(),actualTasks=mode==='actual'?[...s.tasks,...[{id:'material_income',name:'独立材料出售'},{id:'operating_cost',name:'未关联任务的经营费用'}].filter(t=>actualRows.some(r=>r.taskId===t.id))]:s.tasks,perTask=actualTasks.filter(t=>t.enabled||mode==='actual').map(t=>{
+    const ds=dates(start,end),actualRows=mode==='actual'?incomeRecords(s,start,end):[],estimateUsage=new Set(),actualTasks=mode==='actual'?[...s.tasks,...[{id:'material_income',name:'独立材料出售'},{id:'operating_cost',name:'未关联任务的经营费用'}].filter(t=>actualRows.some(r=>r.taskId===t.id)||hasIndependentIncome(s,t.id))]:s.tasks,perTask=actualTasks.filter(t=>t.enabled||mode==='actual').map(t=>{
       const list=mode==='actual'?actualRows.filter(r=>r.taskId===t.id&&r.date>=start&&r.date<=end).map(r=>scopedRecord(s,r,scope)).filter(Boolean).map(r=>recordResult(r,s.config)):ds.map(d=>{if(!t.dungeonId)return plan(s,t,d,scope);const key=id=>[id,cdKey(t),cycle(t,d)].join('|'),filtered={...t,roleIds:t.roleIds.filter(id=>!estimateUsage.has(key(id)))},result=plan(s,filtered,d,scope);for(const role of result.batches.flat())estimateUsage.add(key(role.id));return result;});
       return {task:t,...sum(list,s.config),hasData:mode!=='actual'||list.length>0};
     });
@@ -1260,12 +1404,12 @@
     const start=year+'-'+String(first).padStart(2,'0')+'-01',next=dateKey(new Date(Date.UTC(year,first-1+step,1)));
     return {start,end:addDays(next,-1)};
   }
-  function periodReview(s,start,end,scope={}){
+  function periodReview(s,start,end,scope={}){return withTaskHistory(s,()=>periodReviewInHistory(s,start,end,scope));}
+  function periodReviewInHistory(s,start,end,scope={}){
     const rows=new Map(),active=new Set(),roles=new Set(),accounts=new Set(),cds=new Set(),daily=new Map(),roleRows=new Map();
     let batches=0,unknownBatches=0,unknownRoleRuns=0,roleRuns=0,pending=0,recordCount=0,raid10=0,raid25=0;
-    for(const r of executionRecords(s)){
-      if(r.date<start||r.date>end)continue;const ids=selectedRecordRoles(s,r,scope);if(!ids.length)continue;recordCount++;
-      const p=s.plans.find(p=>p.id===r.planId),task={...(s.tasks.find(t=>t.id===r.taskId)||{}),...(p?.taskSnapshots?.[r.taskId]||{}),...(r.allocationTask||{})};
+    for(const r of executionRecords(s,start,end)){const ids=selectedRecordRoles(s,r,scope);if(!ids.length)continue;recordCount++;
+      const p=planById(s,r.planId),task={...(s.tasks.find(t=>t.id===r.taskId)||{}),...(p?.taskSnapshots?.[r.taskId]||{}),...(r.allocationTask||{})};
       // Prefer frozen dungeon identity and difficulty over today's edited template.
       const dungeonId=r.dungeonId||task.dungeonId,difficulty=r.difficulty||task.difficulty,raid=!!dungeonId||task.partyRule==='raid10',raidTask={...task,difficulty,...(r.difficulty?{raidSize:/^25/.test(r.difficulty)?25:10}:{})};
       const row=rows.get(r.taskId)||{id:r.taskId,name:task.name||'历史任务（名称待补）',batches:0,unknownBatches:0,roleRuns:0,cd:0,pending:0,kind:raid?(raidCapacity(raidTask)===25?'25 人副本':'10 人副本'):task.partyRule==='daily5'?'大战日常':task.period==='weekly'?'其他周常':task.period==='daily'?'其他日常':'其他任务'};
@@ -1274,7 +1418,7 @@
       const visits=roster?roster.reduce((n,b)=>n+b.filter(id=>ids.includes(id)).length,0):ids.length;
       if(!roster&&Number(r.batches)>1)unknownRoleRuns++;roleRuns+=visits;row.roleRuns+=visits;active.add(r.date);ids.forEach(id=>{roles.add(id);accounts.add(recordAccount(s,r,id));});
       for(const id of ids){const entry=roleRows.get(id)||{role:s.roles.find(r=>r.id===id),roleRuns:0,cd:0,unknownRoleRuns:0,dates:new Set(),tasks:new Set()};entry.roleRuns+=roster?roster.filter(b=>b.includes(id)).length:1;entry.unknownRoleRuns+=!roster&&Number(r.batches)>1?1:0;entry.dates.add(r.date);entry.tasks.add(r.taskId);roleRows.set(id,entry);}
-      const isPending=!s.records.includes(r)||r.measurementStatus!=='confirmed'||r.incompleteMeasurement;if(isPending){pending++;row.pending++;}
+      const isPending=recordById(s,r.id)!==r||r.measurementStatus!=='confirmed'||r.incompleteMeasurement;if(isPending){pending++;row.pending++;}
       if(raid&&dungeonId)for(const id of ids){const key=[id,cdKey({dungeonId,difficulty}),r.cycle||cycle({...task,period:task.period||'weekly'},r.startedAt||r.date)].join('|');if(!cds.has(key)){cds.add(key);row.cd++;roleRows.get(id).cd++;if(raidCapacity(raidTask)===25)raid25++;else raid10++;}}
       rows.set(r.taskId,row);const d=daily.get(r.date)||{date:r.date,batches:0,roleRuns:0,unknownBatches:0};d.batches+=count||0;d.roleRuns+=visits;d.unknownBatches+=count===null?1:0;daily.set(r.date,d);
     }
@@ -1287,8 +1431,7 @@
   // full review analysis (weekday rhythm, task efficiency, quality metrics).
   function topHourlyRole(s,start,end,scope={}){
     const totals=new Map();
-    for(const r of s.records){
-      if(r.date<start||r.date>end)continue;
+    for(const r of recordsInRange(s,start,end)){
       const ids=selectedRecordRoles(s,r,scope);if(!ids.length)continue;
       const allocations=r.roleAllocations||{},gold=r.gold||0,minutes=r.minutes||0;
       for(const id of ids){const a=allocations[id];const row=totals.get(id)||{id,gold:0,minutes:0};row.gold+=a?Number(a.gold)||0:gold/ids.length;row.minutes+=a?Number(a.minutes)||0:minutes/ids.length;totals.set(id,row);}
@@ -1299,11 +1442,12 @@
     return best;
   }
 
-  function reviewAnalysis(s,start,end,scope={}){
+  function reviewAnalysis(s,start,end,scope={}){return withTaskHistory(s,()=>reviewAnalysisInHistory(s,start,end,scope));}
+  function reviewAnalysisInHistory(s,start,end,scope={}){
     const execution=periodReview(s,start,end,scope),income=summary(s,start,end,scope,'actual'),byRole=new Map(execution.roleDetails.map(r=>[r.role.id,{...r,gold:0,net:0,netGold:0,minutes:0,hasGold:false,hasTime:false,incomplete:false,unallocated:0}]));
     let unallocated=0,legacy=0,missingGold=0;const efficiencyRows=new Map();
     const ensure=id=>{if(!byRole.has(id))byRole.set(id,{role:s.roles.find(r=>r.id===id),roleRuns:0,activeDays:0,taskCount:0,cd:0,unknownRoleRuns:0,gold:0,net:0,netGold:0,minutes:0,hasGold:false,hasTime:false,incomplete:false,unallocated:0});return byRole.get(id);};
-    for(const r of incomeRecords(s)){
+    for(const r of incomeRecords(s,start,end)){
       if(r.date<start||r.date>end)continue;
       const ids=selectedRecordRoles(s,r,scope);if(!ids.length){if(r.unallocated&&![scope.account,scope.role,scope.group].some(v=>Array.isArray(v)?v.length:!!v))unallocated++;continue;}
       const complete=(r.measurementStatus==='confirmed'||r.financialEvent)&&!r.incompleteMeasurement,whole=complete?scopedRecord(s,r,scope):null;if(whole){const list=efficiencyRows.get(r.taskId)||[];list.push(recordResult(whole,s.config));efficiencyRows.set(r.taskId,list);}
@@ -1337,9 +1481,10 @@
   }
   // Compare only confirmed, fully measured batches against their saved task
   // definition. No template-only forecasts or unmatched records enter a delta.
-  function matchedTaskComparison(s,start,end,scope={}){
+  function matchedTaskComparison(s,start,end,scope={}){return withTaskHistory(s,()=>matchedTaskComparisonInHistory(s,start,end,scope));}
+  function matchedTaskComparisonInHistory(s,start,end,scope={}){
     const groups=new Map(),excluded=[];
-    for(const raw of s.records){
+    for(const raw of recordsInRange(s,start,end)){
       if(raw.date<start||raw.date>end||!selectedRecordRoles(s,raw,scope).length)continue;
       const p=s.plans.find(p=>p.id===raw.planId),t=p?.taskSnapshots?.[raw.taskId],actual=scopedRecord(s,allocatedRecord(s,raw),scope);
       const indices=raw.planBatchIndices||p?.batches?.map((_,i)=>i);
@@ -1365,30 +1510,31 @@
     return {rows:[...tasks.values()].map(r=>({...r,predicted:sum(r.predicted,s.config),actual:sum(r.actual,s.config)})),excluded:[...new Set(excluded)]};
   }
   // Matrix cells describe evidence, not inferred play or eligibility.
-  function executionMatrix(s,start,end,scope={}){
+  function executionMatrix(s,start,end,scope={}){return withTaskHistory(s,()=>executionMatrixInHistory(s,start,end,scope));}
+  function executionMatrixInHistory(s,start,end,scope={}){
     const cells=new Map(),put=(role,date)=>{const key=role+'|'+date;if(!cells.has(key))cells.set(key,{roleId:role,date,done:0,pending:0,unmeasured:0,recordIds:[],plans:[]});return cells.get(key);};
-    for(const r of executionRecords(s)){
-      if(r.date<start||r.date>end)continue;
-      const roster=recordBatches(s,r),unmeasured=!s.records.includes(r)||r.measurementStatus!=='confirmed'||r.incompleteMeasurement;
+    for(const r of executionRecords(s,start,end)){
+      const roster=recordBatches(s,r),unmeasured=recordById(s,r.id)!==r||r.measurementStatus!=='confirmed'||r.incompleteMeasurement;
       for(const id of selectedRecordRoles(s,r,scope)){const cell=put(id,r.date);cell.done+=roster?roster.filter(b=>b.includes(id)).length:1;cell.unmeasured+=unmeasured?1:0;cell.recordIds.push(r.id);}
     }
     const ids=new Set(s.roles.filter(r=>scopeMatches(r.id,scope.role)&&scopeMatches(r.accountId,scope.account)&&(!scope.group||s.accounts.find(a=>a.id===r.accountId)?.group===scope.group)).map(r=>r.id));
-    for(const p of s.plans.filter(p=>!p.cancelled))for(const taskId of p.routeTaskIds||[p.taskId]){
-      const date=dateKey(new Date(instant(planStart(s,p,taskId))));if(date<start||date>end)continue;
+    const occurrences=()=>s.plans.filter(p=>!p.cancelled).flatMap(p=>(p.routeTaskIds||[p.taskId]).map(taskId=>({p,taskId,date:dateKey(new Date(planStart(s,p,taskId)))})));
+    for(const {p,taskId,date} of dateRows(s,'plannedOccurrences',occurrences,start,end)){
       for(const i of pendingBatchIndices(s,p,taskId))for(const id of p.batches[i])if(ids.has(id)){const cell=put(id,date);cell.pending++;cell.plans.push({planId:p.id,taskId,index:i});}
     }
     return {days:dates(start,end),cells:[...cells.values()]};
   }
-  function completion(s,start,end,scope={}) {
-    let total=0,done=0;const seen=new Set(),lookups=new Map(),roles=new Map(),records=executionRecords(s);
+  function completion(s,start,end,scope={}){return withTaskHistory(s,()=>completionInHistory(s,start,end,scope));}
+  function completionInHistory(s,start,end,scope={}){
+    let total=0,done=0;const seen=new Set(),lookups=new Map(),roles=new Map();
     // Build each task/cycle lookup once instead of rescanning all history for every role/day.
     for(const d of dates(start,end))for(const t of s.tasks.filter(t=>t.enabled&&t.days.includes(weekday(d)))){
-      const period=cycle(t,d),key=cdKey(t),cacheKey=t.id+'|'+period;
+      const period=cycleLookup(s,t,d),key=cdKey(t),cacheKey=t.id+'|'+period;
       if(!roles.has(t.id))roles.set(t.id,eligible(s,t,scope));
       if(!lookups.has(cacheKey)){
         const lookup={period,manual:new Map(),records:new Map()};
-        for(const p of s.progress)if(p.cycle===period&&(p.cdKeySnapshot||cdKey(s.tasks.find(x=>x.id===p.taskId)||{}))===key&&!lookup.manual.has(p.roleId))lookup.manual.set(p.roleId,p);
-        for(const x of records)if((x.dungeonId?cdKey(x)===key:x.taskId===t.id)&&(x.cycle||cycle(t,x.startedAt||x.date))===period)for(const id of new Set(x.roleIds)){if(!lookup.records.has(id))lookup.records.set(id,[]);lookup.records.get(id).push(x);}
+        for(const p of progressForCycle(s,key,period))if(!lookup.manual.has(p.roleId))lookup.manual.set(p.roleId,p);
+        for(const x of cycleRecords(s,t,period))for(const id of new Set(x.roleIds)){if(!lookup.records.has(id))lookup.records.set(id,[]);lookup.records.get(id).push(x);}
         lookups.set(cacheKey,lookup);
       }
       for(const r of roles.get(t.id)){
@@ -1399,7 +1545,7 @@
     }
     return {total,done,rate:total?done/total*100:null};
   }
-  function cashSummary(s,start,end) {const list=s.cash.filter(c=>c.date>=start&&c.date<=end),income=list.filter(c=>c.type==='income').reduce((n,c)=>n+c.amount,0),expense=list.filter(c=>c.type==='expense').reduce((n,c)=>n+c.amount,0);return {income,expense,net:income-expense,roi:expense?((income-expense)/expense*100):null,hasData:list.length>0};}
+  function cashSummary(s,start,end) {const list=dateRows(s,'cash',()=>s.cash,start,end),income=list.filter(c=>c.type==='income').reduce((n,c)=>n+c.amount,0),expense=list.filter(c=>c.type==='expense').reduce((n,c)=>n+c.amount,0);return {income,expense,net:income-expense,roi:expense?((income-expense)/expense*100):null,hasData:list.length>0};}
   function budget(s,summary) {return s.accounts.filter(a=>a.enabled!==false).map(a=>{
     const minutes=summary.accountMinutes[a.id]||0,monthly=a.billingType==='monthly',known=Object.prototype.hasOwnProperty.call(summary.billableAccountMinutes||{},a.id),expiry=a.monthlyExpiresAt?Date.parse(a.monthlyExpiresAt):null;
     const covered=known?summary.coveredAccountMinutes?.[a.id]||0:monthly&&expiry>instant(summary.start||dateKey())&&(!summary.end||expiry>=instant(summary.end)+12*3600000)?minutes:0;
@@ -1407,7 +1553,7 @@
     const unknown=monthly?expiry===null||!known&&billable>0||billable>0&&(a.balanceExpiry===undefined||a.balance===undefined):a.balanceExpiry===undefined||a.balance===undefined;
     return {account:a,minutes,coveredMinutes:covered,billableMinutes:billable,balance,gap,packs,cash:packs*s.config.cardPrice*s.config.discount,left:balance+packs*s.config.cardMinutes-billable,unknown,expired:monthly?expiry!==null&&expiry<=instant(summary.start||dateKey()):balanceExpired,monthly};
   });}
-  function balance(s,r) {const events=confirmedGoldEvents({...s,plans:s.plans||[],records:s.records||[]}).filter(e=>e.roleId===r.id&&(!r.openingGoldDate||e.date>=r.openingGoldDate)),delta=events.reduce((n,e)=>n+e.amount,0),expected=r.openingGold==null?null:r.openingGold+delta;return {expected,observed:r.observedGold,unexplained:expected===null||r.observedGold==null?null:r.observedGold-expected};}
+  function balance(s,r) {const events=historyLookup(s,'confirmedGoldEvents',()=>confirmedGoldEvents(s.plans&&s.records?s:{...s,plans:s.plans||[],records:s.records||[]})).filter(e=>e.roleId===r.id&&(!r.openingGoldDate||e.date>=r.openingGoldDate)),delta=events.reduce((n,e)=>n+e.amount,0),expected=r.openingGold==null?null:r.openingGold+delta;return {expected,observed:r.observedGold,unexplained:expected===null||r.observedGold==null?null:r.observedGold-expected};}
   // Resource observations are facts; differences are derived and never booked as income.
   function resourceBatches(s,scope={}) {
     const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T12:00:00+08:00'))&&dateKey(new Date(d+'T12:00:00+08:00'))===d;
@@ -1567,7 +1713,8 @@
     if(['attendance','task'].includes(m.financialAllocation)){r.roleAllocations=Object.fromEntries(f.roleIds.map(id=>[id,{gold:r.gold/f.roleIds.length,minutes:r.minutes/f.roleIds.length,onlineMinutes:r.onlineMinutes/f.roleIds.length,otherCost:r.otherCost/f.roleIds.length}]));}return r;
   }
   function ledgerIncome(s) {return s.ledger.filter(e=>e.category!=='transfer'&&e.category!=='adjustment').reduce((n,e)=>n+(e.direction==='in'?e.gold:-e.gold),0);}
-  function validateState(s) {
+  function validateState(s){return withTaskHistory(s,()=>validateStateInHistory(s));}
+  function validateStateInHistory(s){
     if(s.raidGuides!==undefined){if(!s.raidGuides||typeof s.raidGuides!=='object'||Array.isArray(s.raidGuides))throw new Error('副本攻略格式无效');for(const [id,rows]of Object.entries(s.raidGuides)){if(!/^[-_a-zA-Z0-9]+$/.test(id)||!Array.isArray(rows)||!rows.length||rows.length>100||rows.some(b=>!b||['name','mode','note'].some(k=>typeof b[k]!=='string'||b[k].length>10000)))throw new Error('首领攻略格式无效');}}
     if(s.version!==VERSION)throw new Error('不支持的数据版本 '+s.version+'；当前支持 version: 1');
     validateConfig(s.config);if(s.recordingPreferences&&(!['none','attendance','task'].includes(s.recordingPreferences.financialAllocation)||!['none','attendance','task'].includes(s.recordingPreferences.timeAllocation)))throw new Error('执行分摊偏好无效');
@@ -1726,5 +1873,5 @@
     const repaired=normalizeDateFields(next);
     validateState(next);return {next,stats:{...stats,repaired}};
   }
-  return {markDirty,dailyExecutionWaves,raidBatchRules,distributionSwarm,distributionStats,dailyBatchRules,dailyBatchPriorities,dailyPartySynergy,lifeSkillsAnalysis,confirmMeasurements,matchedTaskComparison,executionMatrix,topHourlyRole,reviewAnalysis,reviewPeriod,periodReview,roleCombatAnalysis,combatStatCatalog,validateCombatStats,accountRoleAnalysis,lifeSkillCatalog,lifeSkillSource,validateLifeSkills,scopeMatches,externalParty,clone,LEVEL_SEASON,CURRENT_LEVEL_CAP,migrateRoleLevel,goldBalanceCheck,goldDateRange,goldAssetReport,goldBalanceTrend,goldLedgerGroups,merchantUnits,revalueMerchantRecord,calibrateMerchant,raidCapacity,partyCompanions,gongzhanAllocationPolicy,validateGongzhanBatches,timerActiveSegments,raidClearBossCount,raidExecutionTask,batchRoleAllocation,recordBatches,allocatedRecord,scopedPrediction,recordPricing,resourceDateRange,resourceRange,resourceBatches,resourcePeriod,confirmedGoldEvents,partialMeasurementRecord,planExecutionDeadline,planExecutionValid,planTaskOverdue,dungeonRewardDefaults,dungeonRewards,capturePlanForecasts,sameHistoryRow,validateDailyGongzhan,raidModes,raidGongzhanStatus,raidGongzhanWarnings,raidPowerBasis,roleOutputPower,raidPartyStats,partyStats,planningTask,savedPartyTask,completionRecords,executionRecords,effectiveProgress,recordedBatchIndices,pendingBatchIndices,reservedCount,availableCount,availableRoles,validatePlanCapacity,recordAccount,freezeRecord,freezeHistory,VERSION,id,dateKey,addDays,weekday,weekStart,dates,cycle,cdKey,cdRecord,canRun,selectedRecordRoles,scopedRecord,blank,demo,number,validateConfig,validateTask,withPartyRule,partyTask,validateTeamConfig,upgradeState,companionAssignments,validateParty,partyCandidates,batchTransition,batchSwitchCost,optimizeTaskBatches,splitBatches,costs,calculateRole,teamCandidates,calculateTeam,calculateBatches,pricingConfig,pricePrediction,executionPricing,planStart,confirmedForecast,levelCap,isMaxLevel,taskForVersion,eligible,getProgress,remainingRoles,plan,scheduled,routePlan,sum,recordResult,incomeRecords,summary,completion,cashSummary,budget,balance,ledgerIncome,validateState,merge,inScope};
+  return {createTaskHistory,withTaskHistory,plansInRange,recordsInRange,progressInRange,measuredForPlan,planCompletionRecords,dailyExecutionWaves,raidBatchRules,distributionSwarm,distributionStats,dailyBatchRules,dailyBatchPriorities,dailyPartySynergy,lifeSkillsAnalysis,confirmMeasurements,matchedTaskComparison,executionMatrix,topHourlyRole,reviewAnalysis,reviewPeriod,periodReview,roleCombatAnalysis,combatStatCatalog,validateCombatStats,accountRoleAnalysis,lifeSkillCatalog,lifeSkillSource,validateLifeSkills,scopeMatches,externalParty,clone,LEVEL_SEASON,CURRENT_LEVEL_CAP,migrateRoleLevel,goldBalanceCheck,goldDateRange,goldAssetReport,goldBalanceTrend,goldLedgerGroups,merchantUnits,revalueMerchantRecord,calibrateMerchant,raidCapacity,partyCompanions,gongzhanAllocationPolicy,validateGongzhanBatches,timerActiveSegments,raidClearBossCount,raidExecutionTask,batchRoleAllocation,recordBatches,allocatedRecord,scopedPrediction,recordPricing,resourceDateRange,resourceRange,resourceBatches,resourcePeriod,confirmedGoldEvents,partialMeasurementRecord,planExecutionDeadline,planExecutionValid,planTaskOverdue,dungeonRewardDefaults,dungeonRewards,capturePlanForecasts,sameHistoryRow,validateDailyGongzhan,raidModes,raidGongzhanStatus,raidGongzhanWarnings,raidPowerBasis,roleOutputPower,raidPartyStats,partyStats,planningTask,savedPartyTask,completionRecords,executionRecords,effectiveProgress,recordedBatchIndices,pendingBatchIndices,reservedCount,availableCount,availableRoles,validatePlanCapacity,recordAccount,freezeRecord,freezeHistory,VERSION,id,dateKey,addDays,weekday,weekStart,dates,cycle,cdKey,cdRecord,canRun,selectedRecordRoles,scopedRecord,blank,demo,number,validateConfig,validateTask,withPartyRule,partyTask,validateTeamConfig,upgradeState,companionAssignments,validateParty,partyCandidates,batchTransition,batchSwitchCost,optimizeTaskBatches,splitBatches,costs,calculateRole,teamCandidates,calculateTeam,calculateBatches,pricingConfig,pricePrediction,executionPricing,planStart,confirmedForecast,levelCap,isMaxLevel,taskForVersion,eligible,getProgress,remainingRoles,plan,scheduled,routePlan,sum,recordResult,incomeRecords,summary,completion,cashSummary,budget,balance,ledgerIncome,validateState,merge,inScope};
 });

@@ -9,7 +9,7 @@
  function reconcile(s,p){p.executedTaskIds=(p.routeTaskIds||[p.taskId]).filter(id=>doneIndices(s,p,id).length===p.batches.length);p.executed=p.executedTaskIds.length===(p.routeTaskIds||[p.taskId]).length;p.ended=(p.routeTaskIds||[p.taskId]).every(id=>!remaining(s,p,id).length);}
  // Original completion facts keep backfills and note edits from changing order.
  function completedTime(s,p,taskId=null,index=null){
-  const facts=p.completionFacts||[],records=s.records.filter(r=>r.planId===p.id);
+  const facts=p.completionFacts||[],records=M.measuredForPlan(s,p.id);
   const matches=r=>(taskId===null||r.taskId===taskId)&&(index===null||!r.planBatchIndices||r.planBatchIndices.includes(index));
   const entries=[...facts.filter(matches),...records.filter(matches).filter(r=>!(index===null?(r.planBatchIndices||p.batches.map((_,i)=>i)):[index]).every(i=>facts.some(f=>f.taskId===r.taskId&&f.planBatchIndices.includes(i))))];
   const timestamp=r=>{for(const value of [r.endedAt,r.createdAt,r.startedAt,r.date]){const n=Date.parse(value);if(Number.isFinite(n))return n;}return 0;};
@@ -29,7 +29,7 @@
   const players=roles(p.batches[index]||[]),previous=roles((p.routeTaskIds||[p.taskId]).indexOf(taskId)>0?p.batches[index]||[]:p.batches[index-1]||[]),change=M.batchTransition(previous,players);
   return order.map(accountId=>{const role=players.find(r=>r.accountId===accountId);return {accountId,role,action:change.login.some(r=>r.id===role.id)?'login':change.switchRole.some(x=>x.to.id===role.id)?'switch':'stay'};});
  }
- function hasExecution(s,p){return M.executionRecords(s).some(r=>r.planId===p.id);}
+ function hasExecution(s,p){return M.measuredForPlan(s,p.id).length>0||M.planCompletionRecords(s,p).length>0;}
  function canRegisterPlannedRole(s,t,id,when){const r=s.roles.find(r=>r.id===id);if(!r||M.cdRecord(s,t,id,when))return false;const progress=M.effectiveProgress(s,t,r,when);return progress.manualStatus!=='skipped'&&progress.actualCompleted<progress.target;}
  function checkBatch(s,p,taskId,index,when){
   const t=M.savedPartyTask(M.taskForVersion(s,s.tasks.find(t=>t.id===taskId)||{}),p),ids=p.batches[index],members=ids?.map(id=>M.eligible(s,{...t,roleIds:ids}).find(r=>r.id===id));
@@ -272,8 +272,8 @@
   if(![5,10,25].includes(input.raidSize)||!Array.isArray(input.batches)||!input.batches.length)throw new Error('自定义队伍无效');
   const teamKind=input.teamKind??s.notes.find(n=>n.id===input.id)?.teamKind??'fixed';
   if(!['fixed','temporary'].includes(teamKind))throw new Error('请选择固定队伍或临时队伍');
-  const all=new Set(),allAccounts=new Set();for(const batch of input.batches){if(!batch.length)throw new Error('每支队伍至少选择一名角色');if(batch.length>input.raidSize)throw new Error('队伍人数超出容量');const servers=new Set();for(const id of batch){const role=s.roles.find(r=>r.id===id);if(!role||role.enabled===false||role.creationStatus==='planned'||!s.accounts.some(a=>a.id===role.accountId&&a.enabled!==false))throw new Error('角色未创建或账号、角色已停用');if(all.has(id))throw new Error('同一角色不能重复编入多个队伍');all.add(id);if(teamKind==='fixed'&&allAccounts.has(role.accountId))throw new Error('固定队伍之间同账号角色互斥');allAccounts.add(role.accountId);if(role.server)servers.add(role.server);}if(servers.size>1)throw new Error('同队角色必须在同一区服');}
-  const conflict=teamKind==='fixed'&&s.notes.find(n=>n.kind==='raid-team-template'&&!n.deletedAt&&n.id!==input.id&&(n.teamKind||'fixed')==='fixed'&&n.batches.some(b=>b.some(id=>all.has(id)||allAccounts.has(s.roles.find(r=>r.id===id)?.accountId))));if(conflict)throw new Error('账号或角色已属于固定队伍 '+conflict.name+'，请先从原队伍移出，或改用临时队伍');
+  const all=new Set(),accounts=new Map();for(const [index,batch] of input.batches.entries()){if(!batch.length)throw new Error('每支队伍至少选择一名角色');if(batch.length>input.raidSize)throw new Error('队伍人数超出容量');const servers=new Set();for(const id of batch){const role=s.roles.find(r=>r.id===id);if(!role||role.enabled===false||role.creationStatus==='planned'||!s.accounts.some(a=>a.id===role.accountId&&a.enabled!==false))throw new Error('角色未创建或账号、角色已停用');if(all.has(id))throw new Error('同一角色不能重复编入多个队伍');if(accounts.has(role.accountId)){const owner=accounts.get(role.accountId);throw new Error('同一队伍内同账号只能有一个角色：'+(owner.index===index?'本队已有 ':'第 '+(owner.index+1)+' 队已有 ')+owner.name);}all.add(id);accounts.set(role.accountId,{name:role.name,index});if(role.server)servers.add(role.server);}if(servers.size>1)throw new Error('同队角色必须在同一区服');}
+  const conflict=teamKind==='fixed'&&s.notes.find(n=>n.kind==='raid-team-template'&&!n.deletedAt&&n.id!==input.id&&(n.teamKind||'fixed')==='fixed'&&n.batches.some(b=>b.some(id=>all.has(id))));if(conflict)throw new Error('角色已属于固定队伍 '+conflict.name+'，请先从原队伍移出，或改用临时队伍');
   const entry={id:input.id||M.id('raidteam'),kind:'raid-team-template',name,teamKind,raidSize:input.raidSize,batches:M.clone(input.batches),teamConfigs:input.batches.map((b,i)=>({...input.teamConfigs?.[i],name:input.teamConfigs?.[i]?.name||'第 '+(i+1)+' 队',playerSeats:b.length,tankMode:input.teamConfigs?.[i]?.tankMode||'auto'})),updatedAt:new Date().toISOString()};
   const old=s.notes.find(n=>n.id===entry.id);if(old&&old.kind!==entry.kind)throw new Error('队伍编号冲突');if(old)Object.assign(old,entry,{deletedAt:undefined});else s.notes.push(entry);return entry;
  }
