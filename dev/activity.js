@@ -12,7 +12,7 @@
   }
   function events(s,start,end,scope={}){
     const selected=new Set(roles(s,scope).map(r=>r.id)),out=[];
-    for(const rec of s.records.filter(r=>r.date>=start&&r.date<=end).map(r=>M.allocatedRecord(s,r))){
+    for(const rec of M.recordsInRange(s,start,end).map(r=>M.allocatedRecord(s,r))){
       const task=s.tasks.find(t=>t.id===rec.taskId),dungeonId=rec.dungeonId||'',dungeon=R.find(dungeonId);
       for(const roleId of M.selectedRecordRoles(s,rec,scope))out.push({id:rec.id+'_'+roleId,recordId:rec.id,roleId,accountId:M.recordAccount(s,rec,roleId),date:rec.date,startedAt:rec.startedAt||null,taskId:rec.taskId,name:rec.taskName||task?.name||'历史任务',dungeonId,dungeonName:rec.dungeonName||dungeon?.fullName||task?.dungeonName||'',difficulty:rec.difficulty||task?.difficulty||'',cycle:rec.cycle||(task?M.cycle(task,rec.date):''),status:'completed',actual:true,onlineMinutes:online(s,rec,roleId),groupMinutes:rec.minutes,result:attribution(s,rec,roleId),note:rec.note||''});
     }
@@ -26,7 +26,7 @@
     return out.sort((a,b)=>a.date.localeCompare(b.date)||(a.startedAt||'').localeCompare(b.startedAt||'')||a.id.localeCompare(b.id));
   }
   function dimensions(s,start,end,scope={}){
-    const all=events(s,start,end,scope),financial=M.incomeRecords(s).filter(r=>r.date>=start&&r.date<=end),selected=new Set([...roles(s,scope).map(r=>r.id),...financial.flatMap(r=>M.selectedRecordRoles(s,r,scope))]),roster=s.roles.filter(r=>selected.has(r.id));
+    const all=events(s,start,end,scope),financial=M.incomeRecords(s,start,end),selected=new Set([...roles(s,scope).map(r=>r.id),...financial.flatMap(r=>M.selectedRecordRoles(s,r,scope))]),roster=s.roles.filter(r=>selected.has(r.id));
     const roleRows=roster.map(role=>{
       const list=all.filter(e=>e.roleId===role.id),actual=list.filter(e=>e.actual),allocated=actual.filter(e=>e.result),timed=list.filter(e=>e.actual||e.completionOnly),known=timed.filter(e=>e.onlineMinutes!==null),money=financial.filter(r=>M.selectedRecordRoles(s,r,scope).includes(role.id)).map(r=>attribution(s,r,role.id)).filter(Boolean);
       return {role,accountIds:[...new Set(financial.filter(r=>M.selectedRecordRoles(s,r,scope).includes(role.id)).map(r=>M.recordAccount(s,r,role.id)))],events:list,actual:actual.length,observed:list.filter(e=>!e.actual).length,tasks:[...new Set(list.filter(e=>e.actual||(e.status==='completed'||e.completed>0)).map(e=>e.name))],cds:[...new Set(list.filter(e=>e.dungeonId&&(e.actual||(e.status==='completed'||e.completed>0))).map(e=>e.dungeonId+'|'+e.difficulty+'|'+e.cycle))],onlineMinutes:known.reduce((n,e)=>n+e.onlineMinutes,0),missingTime:timed.length-known.length+list.filter(e=>!e.actual&&!e.completionOnly&&(e.status==='completed'||e.completed>0)).length,unallocated:financial.filter(r=>M.selectedRecordRoles(s,r,scope).includes(role.id)&&!attribution(s,r,role.id)).length,result:money.length?M.sum(money,s.config):null};
@@ -40,9 +40,9 @@
   }
   function taskStats(s,start,end,scope={},mode='estimated'){
     const estimated=new Map(M.summary(s,start,end,scope,mode==='template'?'template':'estimated').tasks.map(row=>[row.task.id,row]));
-    const summary=M.summary(s,start,end,scope,'actual'),actualRows=M.incomeRecords(s).filter(r=>r.date>=start&&r.date<=end);
+    const summary=M.summary(s,start,end,scope,'actual'),actualRows=M.incomeRecords(s,start,end),measured=M.recordsInRange(s,start,end);
     return summary.tasks.map(({task,...actual})=>{
-      const records=s.records.filter(r=>r.taskId===task.id&&r.date>=start&&r.date<=end&&M.selectedRecordRoles(s,r,scope).length),financial=actualRows.filter(r=>r.taskId===task.id&&M.selectedRecordRoles(s,r,scope).length);
+      const records=measured.filter(r=>r.taskId===task.id&&M.selectedRecordRoles(s,r,scope).length),financial=actualRows.filter(r=>r.taskId===task.id&&M.selectedRecordRoles(s,r,scope).length);
       return {task,samples:records.length,visits:records.reduce((n,r)=>n+M.selectedRecordRoles(s,r,scope).length,0),unallocated:financial.filter(r=>!M.scopedRecord(s,r,scope)).length,actual:actual.hasData?actual:null,estimated:estimated.get(task.id)||M.sum([],s.config)};
     });
   }
@@ -92,7 +92,7 @@
         if(selected.length===record.roleIds.length){const ids=new Set(known.map(x=>x.accountId));const allocated=[...ids].reduce((n,id)=>n+(record.accountMinutes?.[id]??known.filter(x=>x.accountId===id).reduce((sum,x)=>sum+(x.minutes||0),0)),0);unknownOnline+=Math.max(0,record.onlineMinutes-allocated);}
       }
       for(const event of events(s,start,end,scope).filter(e=>!e.actual&&e.onlineMinutes===null&&(e.completionOnly||e.status==='completed'||e.completed>0))){const row=roleRows.get(event.roleId),id=event.accountId||row.role.accountId;row.missingTime++;row.included=true;row.accountIds.add(id);if(accountRows.has(id))accountRows.get(id).missingTime++;}
-      for(const record of M.incomeRecords(s).filter(r=>r.date>=start&&r.date<=end)){
+      for(const record of M.incomeRecords(s,start,end)){
         const selected=M.selectedRecordRoles(s,record,scope);if(!selected.length)continue;
         for(const id of selected){const row=roleRows.get(id);row.included=true;row.accountIds.add(M.recordAccount(s,record,id));const value=M.scopedRecord(s,record,{...scope,role:id});if(value)addMoney(row,M.recordResult(value,s.config));else row.unallocated++;}
         for(const [id,a]of accountRows){if(!selected.some(rid=>M.recordAccount(s,record,rid)===id))continue;const value=M.scopedRecord(s,record,{...scope,account:id});if(value)addMoney(a,M.recordResult(value,s.config));else a.unallocated++;}

@@ -1,14 +1,14 @@
 {
-  "id": "1bdc016cf7f360de1e5d09a68cc0ecaf56f79cc4d5ef57606c94c70504d016d0",
-  "version": "0.14.0-dev.108",
+  "id": "c9c61735bf7a8dd3ae02815753ae106d7cdebeee7dee238844c167f96f0a333f",
+  "version": "0.14.0-dev.109",
   "channel": "dev",
-  "sourceCommit": "8de4aa29e142b0fe20679dd422205ed7472d7f6c",
-  "sourceTimestamp": 1795955462,
+  "sourceCommit": "cefc6652c73a3e69541c361c1171b512af8368f8",
+  "sourceTimestamp": 1796471466,
   "protocol": 2,
   "releaseNotes": {
     "title": "本次更新",
     "items": [
-      "自定义队伍改为按队伍校验账号互斥：同一支队伍（固定或临时）内同账号只能有一个角色；固定队伍之间角色互斥，同账号其他角色可编入其他固定队伍；临时队伍之间可共用角色与账号。自定义队伍编辑会即时提示队内同账号冲突。"
+      "任务日历、排程、进度和周期统计按查询周及游戏刷新周期读取本地记录。跨周 CD、补录、历史查询、工资到账与累计资产保留原口径，备份格式兼容稳定版。规划配置复用只读历史，避免重复复制整份工作空间。"
     ]
   },
   "files": [
@@ -154,18 +154,18 @@
     },
     {
       "name": "model.js",
-      "bytes": 227025,
-      "sha256": "22768936ca03ad047f8f3ba5e8313915f0ddca48d1db72940a254472acc20af1"
+      "bytes": 233601,
+      "sha256": "6f7c8bb12588380a64033509dc7112aa3c88a4b1b05a3105ef85882794c87fc2"
     },
     {
       "name": "operations.js",
-      "bytes": 15568,
-      "sha256": "78cb17ede09ed38682f5d57d0614a2d91012b2c96b9e1e818272fc4b22506860"
+      "bytes": 15930,
+      "sha256": "0c7cb58916733fd8d7c37f003d4141de5cfae4d36e3d609780d1259df3007f9d"
     },
     {
       "name": "activity.js",
-      "bytes": 16747,
-      "sha256": "f2e4fbcb09b75b64ace2e37bbfac34a63216f83d7b44f8069288e56d63416f14"
+      "bytes": 16655,
+      "sha256": "c0398af66dcecdccc76c25e9045015db586a824c4dabbe2c930bc66fad1c3959"
     },
     {
       "name": "storage.js",
@@ -189,8 +189,8 @@
     },
     {
       "name": "daily.js",
-      "bytes": 60236,
-      "sha256": "3b35e9bdd95a93033cad291007ad684d006dfa1db7cd007882e9b30b0d572de1"
+      "bytes": 60252,
+      "sha256": "3abb1a47719ad5e2bb04cac7b02502b06835af2a39fcf1d9f178982cb78fdfc1"
     },
     {
       "name": "execution.js",
@@ -214,13 +214,13 @@
     },
     {
       "name": "app.js",
-      "bytes": 862807,
-      "sha256": "bc36ac9488a878e6437ab9d4ec1d004ca91a35cb5f74402a1b625708808b52ff"
+      "bytes": 863820,
+      "sha256": "ebd74d85ba5f78e41cb3a625dfc7907c26a4442f45f911c28ad3dfa60171ead7"
     },
     {
       "name": "version.js",
-      "bytes": 626,
-      "sha256": "0e78e4ddda8490a583acf3d660dc6fcc69e79a64b9e663e763c8e9b2b2aa0a9c"
+      "bytes": 596,
+      "sha256": "4fdcf141b2ed2f97d76dd617de4b3d97858b145dc479a6835c02df6ae1930a09"
     }
   ]
 }

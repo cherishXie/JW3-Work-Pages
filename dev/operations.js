@@ -32,20 +32,38 @@
   return Raids.sortTasks(s.tasks).filter(t=>t.enabled&&Raids.taskAvailable(t,date)&&(kind==='teams'?t.partyRule==='raid10':t.partyRule!=='raid10')&&(!t.activeFrom||date>=t.activeFrom)&&(!t.activeUntil||date<=t.activeUntil)&&(kind==='teams'||t.days?.includes(M.weekday(date))));
  }
  function assignedTasks(s,scope={}){return Raids.sortTasks(s.tasks).filter(t=>t.enabled&&!Raids.isDispatched(t)&&!t.releasePending&&t.roleIds.some(id=>{const r=s.roles.find(r=>r.id===id),a=r&&s.accounts.find(a=>a.id===r.accountId);return r?.enabled!==false&&r&&M.isMaxLevel(s,r)&&a?.enabled!==false&&a&&M.scopeMatches(r.id,scope.role)&&(!scope.group||a.group===scope.group)&&M.scopeMatches(a.id,scope.account);}));}
- function configureTasks(s,ids,roleIds,options={}){
+ function configuredTasks(s,ids,roleIds,options){
   if(!ids.length)throw new Error('请至少选择一个任务');if(new Set(ids).size!==ids.length||ids.some(id=>!s.tasks.some(t=>t.id===id)))throw new Error('所选任务无效');if(new Set(roleIds).size!==roleIds.length||roleIds.some(id=>!s.roles.some(r=>r.id===id)))throw new Error('参与角色无效');if(options.assignmentMode&&!['keep','add','replace'].includes(options.assignmentMode))throw new Error('分配方式无效');
   const allowed=['raidTeams','raidPlayerSeats','fillCompanionSlots','allowCompanions','preferRanged','runs','companionLimit','tank','heal'],at=new Date().toISOString();
-  const updates=ids.map(id=>{const original=s.tasks.find(t=>t.id===id);let t={...original,roleIds:options.assignmentMode==='keep'?[...original.roleIds]:options.assignmentMode==='add'?[...new Set([...original.roleIds,...roleIds])]:[...roleIds],autoIncludeRoles:options.autoIncludeRoles===undefined?original.autoIncludeRoles:options.autoIncludeRoles===true,updatedAt:at};
+  return ids.map(id=>{const original=s.tasks.find(t=>t.id===id);let t={...original,roleIds:options.assignmentMode==='keep'?[...original.roleIds]:options.assignmentMode==='add'?[...new Set([...original.roleIds,...roleIds])]:[...roleIds],autoIncludeRoles:options.autoIncludeRoles===undefined?original.autoIncludeRoles:options.autoIncludeRoles===true,updatedAt:at};
    if(t.partyRule==='raid10'){const patch=Object.fromEntries(allowed.filter(k=>options[k]!==undefined).map(k=>[k,options[k]]));if(options.raidTeams===undefined&&(options.runs!==undefined||options.raidPlayerSeats!==undefined))patch.raidTeams=[];t=M.withPartyRule({...t,...patch},'raid10');}
    if(options.enabled!==undefined)t.enabled=options.enabled;M.validateTask(t,s);return t;
   });
+ }
+ function configureTasks(s,ids,roleIds,options={}){
+  const updates=configuredTasks(s,ids,roleIds,options);
   M.capturePlanForecasts(s);
   for(const t of updates){Object.assign(s.tasks.find(x=>x.id===t.id),t);}
  }
  // Candidate overrides are view drafts, validated through the same configuration rules.
  const planningFields=['roleIds','raidTeams','raidPlayerSeats','fillCompanionSlots','allowCompanions','preferRanged','runs','companionLimit','tank','heal'];
- function planningState(s,overrides={}){const copy=JSON.parse(JSON.stringify(s));for(const [id,patch]of Object.entries(overrides)){const t=copy.tasks.find(t=>t.id===id);if(!t)continue;for(const key of planningFields)if(patch[key]!==undefined)t[key]=JSON.parse(JSON.stringify(patch[key]));M.validateTask(t,copy);}return copy;}
- function planningPatch(s,overrides,ids,roleIds,options){const copy=planningState(s,overrides);configureTasks(copy,ids,roleIds,{...options,enabled:undefined,autoIncludeRoles:undefined});const next={...overrides};for(const id of ids){const t=copy.tasks.find(t=>t.id===id);next[id]=Object.fromEntries(planningFields.filter(k=>t[k]!==undefined).map(k=>[k,t[k]]));}return next;}
+ function applyPlanningOverrides(s,overrides){
+  const tasks=s.tasks.map(t=>{
+   const patch=Object.hasOwn(overrides,t.id)&&overrides[t.id];if(!patch)return t;
+   return {...t,...Object.fromEntries(planningFields.filter(key=>patch[key]!==undefined).map(key=>[key,M.clone(patch[key])]))};
+  });
+  const next={...s,tasks};for(const [i,t] of tasks.entries())if(t!==s.tasks[i])M.validateTask(t,next);
+  return next;
+ }
+ function planningView(s,overrides={}){return applyPlanningOverrides(s,overrides);}
+ function planningState(s,overrides={}){return applyPlanningOverrides(M.clone(s),overrides);}
+ function planningPatch(s,overrides,ids,roleIds,options){
+  const view=planningView(s,overrides),next={...overrides};
+  for(const t of configuredTasks(view,ids,roleIds,{...options,enabled:undefined,autoIncludeRoles:undefined})){
+   next[t.id]=Object.fromEntries(planningFields.filter(k=>t[k]!==undefined).map(k=>[k,M.clone(t[k])]));
+  }
+  return next;
+ }
  // Historical accounting and shared schedules require the original identities.
  function deletionInfo(s,kind,id){
   if(!['account','role'].includes(kind))throw new Error('档案类型无效');
@@ -70,5 +88,5 @@
  function remaining(a,now=Date.now()){return a.billingType==='monthly'?(a.monthlyExpiresAt?Math.max(0,Math.floor((new Date(a.monthlyExpiresAt).getTime()-now)/1000)):null):(a.balance===undefined?null:Math.floor(a.balance*60));}
  function duration(seconds,monthly=false){if(seconds==null)return '待补';let n=Math.max(0,Math.floor(seconds));const d=Math.floor(n/86400);n%=86400;const h=Math.floor(n/3600);n%=3600;const m=Math.floor(n/60),sec=n%60;return monthly?`${d}天 ${h}小时 ${m}分 ${sec}秒`:`${Math.floor(seconds/3600)}小时 ${m}分`;}
  function insights(s,start,end,scope={}){const roles=s.roles.filter(r=>r.enabled!==false&&s.accounts.find(a=>a.id===r.accountId)?.enabled!==false&&(!scope.group||s.accounts.find(a=>a.id===r.accountId)?.group===scope.group)&&M.scopeMatches(r.id,scope.role)&&M.scopeMatches(r.accountId,scope.account));const accounts=s.accounts.filter(a=>a.enabled!==false&&M.scopeMatches(a.id,scope.account)&&(!scope.group||a.group===scope.group)&&(!scope.role||roles.some(r=>r.accountId===a.id))),fresh=r=>r.resourceUpdatedAt&&Date.now()-new Date(r.resourceUpdatedAt).getTime()<7*86400000;const energyRoles=roles.filter(r=>r.energy!=null),full=energyRoles.filter(r=>r.energyCap>0&&r.energy/r.energyCap>=.9);return {roles,accounts,knownEnergy:energyRoles.length,energy:energyRoles.reduce((n,r)=>n+r.energy,0),full,stale:roles.filter(r=>!fresh(r)),expiring:accounts.filter(a=>a.billingType==='monthly'&&remaining(a)!=null&&remaining(a)<3*86400),rows:roles.map(r=>({role:r,completion:M.completion(s,start,end,{role:r.id}),actual:M.summary(s,start,end,{role:r.id},'actual'),balance:M.balance(s,r),fresh:fresh(r)}))};}
- return {deletionInfo,deleteIdentity,planningTasks,checkedAt,version,patch,servers,sources,templates,defaults,raidDefault,ensureDefaults,assignedTasks,configureTasks,planningState,planningPatch,syncRole,toggle,remaining,duration,insights};
+ return {deletionInfo,deleteIdentity,planningTasks,checkedAt,version,patch,servers,sources,templates,defaults,raidDefault,ensureDefaults,assignedTasks,configureTasks,planningState,planningView,planningPatch,syncRole,toggle,remaining,duration,insights};
 });
