@@ -77,3 +77,40 @@ console.log('PASS displayed CD deadline equals daily/weekly/multiple-reset eligi
 // The same account may split its roles across different fixed teams; temporary teams may share roles and accounts.
 {const teams=M.blank();teams.accounts=[{id:'a0',enabled:true}];teams.roles=[{id:'x',accountId:'a0',enabled:true},{id:'y',accountId:'a0',enabled:true}];assert.throws(()=>D.saveTeamTemplate(teams,{name:'同账号分队',teamKind:'fixed',raidSize:10,batches:[['x'],['y']]}),/同账号/);assert.throws(()=>D.saveTeamTemplate(teams,{name:'临时同队',teamKind:'temporary',raidSize:10,batches:[['x','y']]}),/同账号/);D.saveTeamTemplate(teams,{name:'固定甲',teamKind:'fixed',raidSize:10,batches:[['x']]});D.saveTeamTemplate(teams,{name:'固定乙',teamKind:'fixed',raidSize:10,batches:[['y']]});D.saveTeamTemplate(teams,{name:'临时甲',teamKind:'temporary',raidSize:10,batches:[['x']]});D.saveTeamTemplate(teams,{name:'临时乙',teamKind:'temporary',raidSize:10,batches:[['x']]});}
 console.log('PASS fixed/temporary team templates: one role per account inside any team, fixed teams reserve roles across teams (same-account roles may join other fixed teams), temporary teams share roles, legacy defaults, atomic rejection, deleted teams and persistence');
+
+// The same in-memory partitions serve both old dates and the current week.
+// Financial dates remain independent of the original execution or plan week.
+{
+ const s=fixture('none','weekly'),t=s.tasks[0],r=s.roles[0],p=s.plans[0];
+ D.registerBatch(s,p.id,t.id,0,{date:'2026-11-16',startTime:'06:59:59'});
+ const current='2026-11-16',before=current+'T06:59:59+08:00',after=current+'T07:00:00+08:00';
+ M.withTaskHistory(s,()=>{
+  assert.deepEqual(M.plansInRange(s,current,'2026-11-22'),[]);
+  assert.equal(M.executionRecords(s,current,current).length,1);
+  assert.equal(M.availableCount(s,t,r,before),0);
+  assert.equal(M.availableCount(s,t,r,after),1);
+ });
+ D.registerBatch(s,p.id,t.id,0,{date:current,startTime:'06:59:59',gold:900,minutes:10,onlineMinutes:10});
+ const record=s.records[0],paid='2026-11-23';
+ D.receipt(s,{id:'wage_late',eventKey:'wage_late',recordId:record.id,roleId:r.id,date:paid,gold:50});
+ M.withTaskHistory(s,()=>{
+  assert.equal(M.executionRecords(s,current,current).length,1);
+  assert.equal(M.completionRecords(s,current,current).length,0);
+  assert.equal(M.summary(s,current,'2026-11-22',{},'actual').gold,900);
+  assert.equal(M.summary(s,paid,'2026-11-29',{role:r.id},'actual').gold,50);
+  assert.equal(M.incomeRecords(s,paid,paid)[0].taskId,t.id);
+ });
+}
+
+// A prior week's plan still consumes a quota when the requested day belongs
+// to its game cycle. It ceases to compete after the refresh.
+{
+ const s=fixture('none','weekly'),t=s.tasks[0],r=s.roles[0];
+ t.resetDays=[5];t.resetDay=5;
+ s.plans[0].date='2026-11-13';
+ assert.equal(M.reservedCount(s,t,r.id,'2026-11-16'),1);
+ assert.equal(M.reservedCount(s,t,r.id,'2026-11-20'),0);
+ assert.equal(M.summary(s,'2026-11-16','2026-11-16').unassignedTargets,0);
+ assert.equal(M.summary(s,'2026-11-20','2026-11-20').unassignedTargets,1);
+}
+console.log('PASS weekly partitions preserve previous-cycle CD, historic plan quotas and late wage attribution');

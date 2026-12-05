@@ -9,7 +9,7 @@
  function reconcile(s,p){p.executedTaskIds=(p.routeTaskIds||[p.taskId]).filter(id=>doneIndices(s,p,id).length===p.batches.length);p.executed=p.executedTaskIds.length===(p.routeTaskIds||[p.taskId]).length;p.ended=(p.routeTaskIds||[p.taskId]).every(id=>!remaining(s,p,id).length);}
  // Original completion facts keep backfills and note edits from changing order.
  function completedTime(s,p,taskId=null,index=null){
-  const facts=p.completionFacts||[],records=s.records.filter(r=>r.planId===p.id);
+  const facts=p.completionFacts||[],records=M.measuredForPlan(s,p.id);
   const matches=r=>(taskId===null||r.taskId===taskId)&&(index===null||!r.planBatchIndices||r.planBatchIndices.includes(index));
   const entries=[...facts.filter(matches),...records.filter(matches).filter(r=>!(index===null?(r.planBatchIndices||p.batches.map((_,i)=>i)):[index]).every(i=>facts.some(f=>f.taskId===r.taskId&&f.planBatchIndices.includes(i))))];
   const timestamp=r=>{for(const value of [r.endedAt,r.createdAt,r.startedAt,r.date]){const n=Date.parse(value);if(Number.isFinite(n))return n;}return 0;};
@@ -29,7 +29,7 @@
   const players=roles(p.batches[index]||[]),previous=roles((p.routeTaskIds||[p.taskId]).indexOf(taskId)>0?p.batches[index]||[]:p.batches[index-1]||[]),change=M.batchTransition(previous,players);
   return order.map(accountId=>{const role=players.find(r=>r.accountId===accountId);return {accountId,role,action:change.login.some(r=>r.id===role.id)?'login':change.switchRole.some(x=>x.to.id===role.id)?'switch':'stay'};});
  }
- function hasExecution(s,p){return M.executionRecords(s).some(r=>r.planId===p.id);}
+ function hasExecution(s,p){return M.measuredForPlan(s,p.id).length>0||M.planCompletionRecords(s,p).length>0;}
  function canRegisterPlannedRole(s,t,id,when){const r=s.roles.find(r=>r.id===id);if(!r||M.cdRecord(s,t,id,when))return false;const progress=M.effectiveProgress(s,t,r,when);return progress.manualStatus!=='skipped'&&progress.actualCompleted<progress.target;}
  function checkBatch(s,p,taskId,index,when){
   const t=M.savedPartyTask(M.taskForVersion(s,s.tasks.find(t=>t.id===taskId)||{}),p),ids=p.batches[index],members=ids?.map(id=>M.eligible(s,{...t,roleIds:ids}).find(r=>r.id===id));
